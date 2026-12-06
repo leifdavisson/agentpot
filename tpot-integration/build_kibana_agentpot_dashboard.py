@@ -77,14 +77,14 @@ def _wrap_panel(
     return panel, ref
 
 
-def _count_col(label: str) -> dict:
+def _count_col(label: str, source_field: str = "___records___") -> dict:
     return {
         "label": label,
         "dataType": "number",
         "operationType": "count",
         "isBucketed": False,
         "scale": "ratio",
-        "sourceField": "___records___",
+        "sourceField": source_field,
         "params": {"emptyAsNull": True},
         "customLabel": True,
     }
@@ -132,7 +132,7 @@ def metric_panel(
     query: str = "",
 ) -> tuple[dict, dict]:
     layer_id = f"l-{panel_id}"
-    col = _count_col(metric_label) if op_type == "count" else _unique_col(metric_label, source_field)
+    col = _count_col(metric_label, source_field) if op_type == "count" else _unique_col(metric_label, source_field)
     vis_state = {
         "layerId": layer_id,
         "layerType": "data",
@@ -236,7 +236,7 @@ def datatable_panel(
     first_metric_id = "m0"
     for idx, (label, field, size) in enumerate(dim_specs):
         cid = f"d{idx}"
-        cols[cid] = _terms_col(label, field, size, first_metric_id, missing_bucket=(missing_bucket_all or idx > 0))
+        cols[cid] = _terms_col(label, field, size, first_metric_id, missing_bucket=False)
         order.append(cid)
         vis_cols.append({"columnId": cid, "isTransposed": False})
 
@@ -266,7 +266,8 @@ def build_agentpot_dashboard() -> dict:
             "Agentic Breadcrumb/Hint Follow-Ups",
             {"x": 24, "y": 0, "w": 12, "h": 7},
             "Confirmed Follow-Ups",
-            query="agentic_signal: *",
+            op_type="count",
+            source_field="agentic_signal.keyword",
         ),
         metric_panel(
             "p-ag-tools",
@@ -291,7 +292,6 @@ def build_agentpot_dashboard() -> dict:
             "agentic_signal.keyword",
             "Events",
             size=10,
-            query="agentic_signal: *",
         ),
         hbar_panel(
             "p-ag-methods",
@@ -345,7 +345,6 @@ def build_agentpot_dashboard() -> dict:
                 ("Reported Model", "reported_model.keyword", 3),
             ],
             [("Events", "count", "___records___")],
-            query="reported_harness: *",
         ),
         datatable_panel(
             "p-ag-pip-table",
@@ -360,7 +359,6 @@ def build_agentpot_dashboard() -> dict:
                 ("Probes", "count", "___records___"),
                 ("Unique IPs", "unique_count", "src_ip.keyword"),
             ],
-            query="pip_distro: * or pip_python: *",
         ),
     ]
 
