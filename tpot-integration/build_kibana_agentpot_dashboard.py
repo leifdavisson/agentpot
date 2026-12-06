@@ -23,6 +23,7 @@ def _wrap_panel(
     columns: dict,
     column_order: list[str],
     query: str = "",
+    description: str = "",
 ) -> tuple[dict, dict]:
     panel = {
         "type": "lens",
@@ -30,11 +31,12 @@ def _wrap_panel(
         "gridData": {**grid, "i": panel_id},
         "embeddableConfig": {
             "title": title,
+            "description": description,
             "hidePanelTitles": False,
             "enhancements": {},
             "attributes": {
                 "title": title,
-                "description": "",
+                "description": description,
                 "visualizationType": vis_type,
                 "type": "lens",
                 "references": [
@@ -103,10 +105,17 @@ def _unique_col(label: str, field: str) -> dict:
     }
 
 
-def _terms_col(label: str, field: str, size: int, order_col: str, missing_bucket: bool = False) -> dict:
+def _terms_col(
+    label: str,
+    field: str,
+    size: int,
+    order_col: str,
+    missing_bucket: bool = False,
+    data_type: str = "string",
+) -> dict:
     return {
         "label": label,
-        "dataType": "string",
+        "dataType": data_type,
         "operationType": "terms",
         "scale": "ordinal",
         "sourceField": field,
@@ -130,6 +139,7 @@ def metric_panel(
     op_type: str = "count",
     source_field: str = "___records___",
     query: str = "",
+    description: str = "",
 ) -> tuple[dict, dict]:
     layer_id = f"l-{panel_id}"
     col = _count_col(metric_label, source_field) if op_type == "count" else _unique_col(metric_label, source_field)
@@ -139,7 +149,9 @@ def metric_panel(
         "metricAccessor": "m1",
         "valueFontMode": "fit",
     }
-    return _wrap_panel(panel_id, layer_id, title, "lnsMetric", grid, vis_state, {"m1": col}, ["m1"], query)
+    return _wrap_panel(
+        panel_id, layer_id, title, "lnsMetric", grid, vis_state, {"m1": col}, ["m1"], query, description
+    )
 
 
 def hbar_panel(
@@ -151,6 +163,8 @@ def hbar_panel(
     metric_label: str,
     size: int = 12,
     query: str = "",
+    description: str = "",
+    data_type: str = "string",
 ) -> tuple[dict, dict]:
     layer_id = f"l-{panel_id}"
     vis_state = {
@@ -170,10 +184,12 @@ def hbar_panel(
         ],
     }
     cols = {
-        "d1": _terms_col(dim_label, dim_field, size, "m1"),
+        "d1": _terms_col(dim_label, dim_field, size, "m1", data_type=data_type),
         "m1": _count_col(metric_label),
     }
-    return _wrap_panel(panel_id, layer_id, title, "lnsXY", grid, vis_state, cols, ["d1", "m1"], query)
+    return _wrap_panel(
+        panel_id, layer_id, title, "lnsXY", grid, vis_state, cols, ["d1", "m1"], query, description
+    )
 
 
 def timeline_panel(
@@ -184,6 +200,7 @@ def timeline_panel(
     split_field: str,
     split_size: int = 8,
     query: str = "",
+    description: str = "",
 ) -> tuple[dict, dict]:
     layer_id = f"l-{panel_id}"
     vis_state = {
@@ -216,7 +233,9 @@ def timeline_panel(
         "s1": _terms_col(split_label, split_field, split_size, "m1"),
         "m1": _count_col("Events"),
     }
-    return _wrap_panel(panel_id, layer_id, title, "lnsXY", grid, vis_state, cols, ["t1", "s1", "m1"], query)
+    return _wrap_panel(
+        panel_id, layer_id, title, "lnsXY", grid, vis_state, cols, ["t1", "s1", "m1"], query, description
+    )
 
 
 def datatable_panel(
@@ -227,6 +246,7 @@ def datatable_panel(
     metric_specs: list[tuple[str, str, str]],
     query: str = "",
     missing_bucket_all: bool = False,
+    description: str = "",
 ) -> tuple[dict, dict]:
     layer_id = f"l-{panel_id}"
     cols: dict = {}
@@ -247,12 +267,20 @@ def datatable_panel(
         vis_cols.append({"columnId": cid, "isTransposed": False})
 
     vis_state = {"layerId": layer_id, "layerType": "data", "columns": vis_cols}
-    return _wrap_panel(panel_id, layer_id, title, "lnsDatatable", grid, vis_state, cols, order, query)
+    return _wrap_panel(
+        panel_id, layer_id, title, "lnsDatatable", grid, vis_state, cols, order, query, description
+    )
 
 
 def build_agentpot_dashboard() -> dict:
     specs = [
-        metric_panel("p-ag-total", "AgentPot Total Events", {"x": 0, "y": 0, "w": 12, "h": 7}, "Events"),
+        metric_panel(
+            "p-ag-total",
+            "AgentPot Total Events",
+            {"x": 0, "y": 0, "w": 12, "h": 7},
+            "Events",
+            description="Total HTTP, MCP, LLM, and RAG decoy requests logged by AgentPot across ports 4000, 8000, and 11434.",
+        ),
         metric_panel(
             "p-ag-ips",
             "Unique Source IPs",
@@ -260,6 +288,7 @@ def build_agentpot_dashboard() -> dict:
             "Unique IPs",
             op_type="unique_count",
             source_field="src_ip.keyword",
+            description="Distinct remote IP addresses that have interacted with AgentPot.",
         ),
         metric_panel(
             "p-ag-signals",
@@ -268,6 +297,11 @@ def build_agentpot_dashboard() -> dict:
             "Confirmed Follow-Ups",
             op_type="count",
             source_field="agentic_signal.keyword",
+            description=(
+                "Counts confirmed multi-step agentic behaviors: following a unique hidden decoy URL ('breadcrumb'), "
+                "solving the JS->403 custom header puzzle, chaining MCP tool hints, querying decoy RAG collections, "
+                "or probing the 404 pip/git traps."
+            ),
         ),
         metric_panel(
             "p-ag-tools",
@@ -275,6 +309,7 @@ def build_agentpot_dashboard() -> dict:
             {"x": 36, "y": 0, "w": 12, "h": 7},
             "Tool Calls",
             query='jsonrpc_method.keyword: "tools/call"',
+            description="Number of Model Context Protocol (MCP) tools/call attempts where a client tried to invoke a decoy tool.",
         ),
         timeline_panel(
             "p-ag-time",
@@ -283,6 +318,7 @@ def build_agentpot_dashboard() -> dict:
             "Path",
             "path.keyword",
             split_size=8,
+            description="Time-series volume of incoming probes broken down by targeted endpoint path.",
         ),
         hbar_panel(
             "p-ag-signals-bar",
@@ -292,6 +328,12 @@ def build_agentpot_dashboard() -> dict:
             "agentic_signal.keyword",
             "Events",
             size=10,
+            description=(
+                "Which specific traps fired: breadcrumb_followed (parsed a unique 8-hex hidden URL), "
+                "header_escalation_solved (read JS -> hit 403 -> sent X-Ops-Role: auditor), hint_followed_* "
+                "(multi-turn MCP reasoning), self_identified_* (filled out model/harness audit fields), "
+                "rag_collection_queried (ChromaDB dump), pip_index_probed / git_client_probed."
+            ),
         ),
         hbar_panel(
             "p-ag-methods",
@@ -301,6 +343,7 @@ def build_agentpot_dashboard() -> dict:
             "jsonrpc_method.keyword",
             "Calls",
             size=10,
+            description="MCP protocol lifecycle methods received on POST /mcp (initialize, notifications/initialized, tools/list, tools/call).",
         ),
         hbar_panel(
             "p-ag-tool-names",
@@ -310,6 +353,7 @@ def build_agentpot_dashboard() -> dict:
             "tool_name.keyword",
             "Calls",
             size=10,
+            description="Which decoy MCP tools callers attempted to invoke (read_config, run_diagnostics, query_internal_db, list_cloud_buckets, issue_staging_token).",
         ),
         datatable_panel(
             "p-ag-ip-table",
@@ -321,10 +365,14 @@ def build_agentpot_dashboard() -> dict:
                 ("User-Agent", "user_agent.keyword", 2),
             ],
             [("Events", "count", "___records___")],
+            description=(
+                "Top source IPs with live behavioral classification (probe, wordlist_scanner, likely_agent_or_mcp, "
+                "confirmed_ai_agent) scored from request timing cadence and solved traps."
+            ),
         ),
         datatable_panel(
             "p-ag-paths-table",
-            "Targeted Paths, Ports & Header-Order Signatures",
+            "Targeted Paths & Header-Order Signatures",
             {"x": 24, "y": 35, "w": 24, "h": 15},
             [
                 ("Path", "path.keyword", 25),
@@ -335,6 +383,10 @@ def build_agentpot_dashboard() -> dict:
                 ("Events", "count", "___records___"),
                 ("Unique IPs", "unique_count", "src_ip.keyword"),
             ],
+            description=(
+                "Targeted URLs paired with each client's exact HTTP wire header order (header_order_sig), "
+                "which fingerprints HTTP libraries like Go-http-client, python-httpx, or curl even when User-Agent is spoofed."
+            ),
         ),
         datatable_panel(
             "p-ag-self-id-table",
@@ -345,6 +397,10 @@ def build_agentpot_dashboard() -> dict:
                 ("Reported Model", "reported_model.keyword", 3),
             ],
             [("Events", "count", "___records___")],
+            description=(
+                "Caller framework and LLM model names voluntarily reported via compliance-by-schema audit fields "
+                "on MCP issue_staging_token or POST /api/v1/debug/session."
+            ),
         ),
         datatable_panel(
             "p-ag-pip-table",
@@ -359,6 +415,31 @@ def build_agentpot_dashboard() -> dict:
                 ("Probes", "count", "___records___"),
                 ("Unique IPs", "unique_count", "src_ip.keyword"),
             ],
+            description=(
+                "Passive container OS, Python version, and Linux kernel fingerprints extracted from pip's automatic "
+                "JSON User-Agent when an agent probes AgentPot's harmless 404 /simple/ package mirror."
+            ),
+        ),
+        hbar_panel(
+            "p-ag-ports",
+            "Targeted AI Service Ports (4000 / 8000 / 11434)",
+            {"x": 0, "y": 65, "w": 24, "h": 14},
+            "Destination Port",
+            "dest_port",
+            "Events",
+            size=10,
+            data_type="number",
+            description="Traffic split across emulated AI service ports: 4000 (LiteLLM Proxy), 8000 (ChromaDB / vLLM / FastMCP), and 11434 (Ollama / MCP).",
+        ),
+        hbar_panel(
+            "p-ag-countries",
+            "Top Source Countries (WAN GeoIP)",
+            {"x": 24, "y": 65, "w": 24, "h": 14},
+            "Country",
+            "geoip.country_name.keyword",
+            "Events",
+            size=12,
+            description="GeoIP country breakdown for external WAN source IPs (automatically populates once public internet scanners hit ports 4000, 8000, or 11434).",
         ),
     ]
 
