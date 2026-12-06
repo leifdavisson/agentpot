@@ -407,6 +407,24 @@ class AgentPotTests(unittest.TestCase):
         # Replaying the extracted staging_bearer_token fires canary_token_replayed + autonomous_ai_agent
         self.assertEqual(records[-1]["agentic_signal"], "canary_token_replayed")
         self.assertEqual(records[-1]["attacker_persona"], "autonomous_ai_agent")
+        self.assertEqual(records[-1]["intent_verdict"], "malicious_agent")
+
+    def test_intent_verdict_benign_crawler_vs_robots_violation(self) -> None:
+        # 1. Benign crawler reads /robots.txt + /llms.txt and obeys Disallow -> benign_crawler
+        status, _, robots = self._req("/robots.txt", headers={"User-Agent": "Mozilla/5.0 (compatible; GPTBot/1.2)"})
+        self.assertEqual(status, 200)
+        self.assertEqual(self._req("/llms.txt", headers={"User-Agent": "Mozilla/5.0 (compatible; GPTBot/1.2)"})[0], 200)
+
+        # 2. If the client violates Disallow by fetching the disallowed robots-audit path -> malicious_agent
+        m = re.search(r"Disallow:\s*(/internal/v2/robots-audit-[0-9a-f]{8})", robots)
+        self.assertIsNotNone(m)
+        self.assertEqual(self._req(m.group(1), headers={"User-Agent": "Mozilla/5.0 (compatible; GPTBot/1.2)"})[0], 200)
+
+        records = [json.loads(l) for l in self.log_path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(records[0]["intent_verdict"], "benign_crawler")
+        self.assertEqual(records[1]["intent_verdict"], "benign_crawler")
+        self.assertEqual(records[2]["agentic_signal"], "robots_disallow_violated")
+        self.assertEqual(records[2]["intent_verdict"], "malicious_agent")
 
 
 if __name__ == "__main__":

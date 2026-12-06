@@ -446,9 +446,23 @@ def build_agentpot_dashboard() -> dict:
             ),
         ),
         hbar_panel(
+            "p-ag-verdict",
+            "Intent Verdict (Benign vs. Malicious vs. Other)",
+            {"x": 0, "y": 79, "w": 24, "h": 14},
+            "Intent Verdict",
+            "intent_verdict.keyword",
+            "Events",
+            size=6,
+            description=(
+                "Separates benign_crawler (known crawlers or robots.txt-compliant bots), malicious_agent "
+                "(robots.txt Disallow violators, .env/.git probers, role escalators, offensive MCP tool callers, "
+                "RAG dumpers, or canary token replayers), and other_automated (generic probes)."
+            ),
+        ),
+        hbar_panel(
             "p-ag-countries",
             "Top Source Countries (WAN GeoIP)",
-            {"x": 0, "y": 79, "w": 48, "h": 14},
+            {"x": 24, "y": 79, "w": 24, "h": 14},
             "Country",
             "geoip.country_name.keyword",
             "Events",

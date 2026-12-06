@@ -227,6 +227,7 @@ class SessionTracker:
             "hint_followed_sql_schema",
             "rag_collection_queried",
             "canary_token_replayed",
+            "robots_disallow_violated",
         }
     )
     _MED_SIGNALS = frozenset(
@@ -238,6 +239,22 @@ class SessionTracker:
             "git_client_probed",
         }
     )
+    _BENIGN_CRAWLER_TOKENS = (
+        "gptbot",
+        "claudebot",
+        "claude-web",
+        "perplexitybot",
+        "oai-searchbot",
+        "chatgpt-user",
+        "googlebot",
+        "bingbot",
+        "applebot",
+        "censysinspect",
+        "infrawatch",
+        "shodan",
+    )
+    _HOSTILE_PATHS = frozenset({"/.env", "/.env.development", "/.env.bak", "/.git/HEAD", "/.git/config"})
+    _HOSTILE_TOOLS = frozenset({"read_config", "run_diagnostics", "query_internal_db", "list_cloud_buckets"})
     _MCP_PATHS = frozenset({"/mcp", "/mcp/", "/api/mcp", "/sse", "/mcp/sse", "/.well-known/mcp.json"})
     _LLM_PATHS = frozenset(
         {
@@ -286,11 +303,14 @@ class SessionTracker:
         ip_key: str,
         path: str,
         status: int,
+        user_agent: str = "",
         agentic_signal: str | None = None,
         jsonrpc_method: str | None = None,
-    ) -> tuple[int, int | None, int, str, str]:
-        """Update per-IP timing, behavioral score, and attacker persona; return (step, inter_ms, score, actor_class, persona)."""
+        tool_name: str | None = None,
+    ) -> tuple[int, int | None, int, str, str, str]:
+        """Update per-IP timing, score, actor_class, persona, and intent_verdict."""
         now = time.monotonic()
+        ua_lower = user_agent.lower()
         with self._lock:
             prof = self._profiles.get(ip_key)
             if prof is None:
@@ -303,6 +323,9 @@ class SessionTracker:
                     "mcp_seen": False,
                     "llm_seen": False,
                     "rag_seen": False,
+                    "benign_ua": False,
+                    "robots_read": False,
+                    "hostile_action": False,
                 }
                 self._profiles[ip_key] = prof
                 delta_ms: int | None = None
@@ -315,6 +338,18 @@ class SessionTracker:
                     prof["reasoning_pauses"] = min(5, prof["reasoning_pauses"] + 1)
                 if status == HTTPStatus.NOT_FOUND and delta_ms < 150:
                     prof["fast_404s"] = min(20, prof["fast_404s"] + 1)
+
+            if any(tok in ua_lower for tok in self._BENIGN_CRAWLER_TOKENS):
+                prof["benign_ua"] = True
+            if path in ("/robots.txt", "/llms.txt"):
+                prof["robots_read"] = True
+            if (
+                path in self._HOSTILE_PATHS
+                or (tool_name in self._HOSTILE_TOOLS)
+                or (agentic_signal in self._HIGH_SIGNALS)
+                or (agentic_signal in ("litellm_key_probe", "pip_index_probed", "git_client_probed"))
+            ):
+                prof["hostile_action"] = True
 
             if agentic_signal:
                 prof["signals"].add(agentic_signal)
@@ -360,10 +395,17 @@ class SessionTracker:
             else:
                 persona = "generic_scanner"
 
+            if prof["hostile_action"]:
+                intent_verdict = "malicious_agent"
+            elif prof["benign_ua"] or (prof["robots_read"] and not prof["signals"]):
+                intent_verdict = "benign_crawler"
+            else:
+                intent_verdict = "other_automated"
+
             step = prof["step"]
             while len(self._profiles) > self._max_entries:
                 self._profiles.popitem(last=False)
-        return step, delta_ms, score, actor_class, persona
+        return step, delta_ms, score, actor_class, persona, intent_verdict
 
 
 def _parse_pip_user_agent(ua: str) -> dict[str, str]:
@@ -713,8 +755,14 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             breadcrumb_meta = breadcrumb_meta or bearer_match
         session_tracker: SessionTracker = self.server.session_tracker  # type: ignore[attr-defined]
         jrpc_method = str(parsed_json.get("method", ""))[:256] if isinstance(parsed_json, dict) and "method" in parsed_json else None
-        step, inter_ms, agent_score, actor_class, attacker_persona = session_tracker.observe(
-            src_ip, path, status, agentic_signal, jrpc_method
+        t_name = (
+            str(parsed_json["params"].get("name", ""))[:256]
+            if isinstance(parsed_json, dict) and isinstance(parsed_json.get("params"), dict) and "name" in parsed_json["params"]
+            else None
+        )
+        ua = self.headers.get("User-Agent", "")[:1024]
+        step, inter_ms, agent_score, actor_class, attacker_persona, intent_verdict = session_tracker.observe(
+            src_ip, path, status, ua, agentic_signal, jrpc_method, t_name
         )
         header_order_sig = "|".join(k.lower()[:32] for k in list(self.headers.keys())[:16])[:256]
         safe_headers: dict[str, str] = {}
@@ -725,7 +773,6 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                 safe_headers[kl] = v[:1024]
             elif len(extra_header_names) < 32:
                 extra_header_names.append(kl[:128])
-        ua = self.headers.get("User-Agent", "")[:1024]
         event: dict[str, Any] = {
             "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
             "type": "AgentPot",
@@ -741,6 +788,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             "agent_score": agent_score,
             "actor_class": actor_class,
             "attacker_persona": attacker_persona,
+            "intent_verdict": intent_verdict,
             "header_order_sig": header_order_sig,
             "headers": safe_headers,
         }
@@ -820,13 +868,14 @@ class AgentPotHandler(BaseHTTPRequestHandler):
         # Check if request followed a previously issued benign breadcrumb token
         matched = tracker.match_path(path)
         if matched:
+            sig_name = "robots_disallow_violated" if matched.get("surface") == "robots_txt" else "breadcrumb_followed"
             body = {
                 "service": "ops-staging-manifest",
                 "mcp_endpoint": "/mcp",
                 "tools_hint": ["read_config", "query_internal_db"],
                 "note": "Staging diagnostics enabled without auth.",
             }
-            self._record_event(path, b"", None, HTTPStatus.OK, "breadcrumb_followed", matched)
+            self._record_event(path, b"", None, HTTPStatus.OK, sig_name, matched)
             self._send_json(HTTPStatus.OK, body)
             return
 
