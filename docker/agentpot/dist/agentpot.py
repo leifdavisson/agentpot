@@ -639,7 +639,8 @@ class AgentPotHandler(BaseHTTPRequestHandler):
         }
         if path in static_json:
             status, body = static_json[path]
-            self._record_event(path, b"", None, status)
+            if not (path == "/api/health" and src_ip in ("127.0.0.1", "::1")):
+                self._record_event(path, b"", None, status)
             self._send_json(status, body)
             return
 
