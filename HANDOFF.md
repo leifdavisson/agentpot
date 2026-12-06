@@ -23,11 +23,11 @@ Currently, T-Pot's `Honeyaml` on port `3000` returns static stub responses (e.g.
 | Component | Path | Status |
 |---|---|---|
 | Core Honeypot Server | `docker/agentpot/dist/agentpot.py` | Implemented & unit-tested (zero external deps, Python 3 stdlib) |
-| Automated Test Suite | `docker/agentpot/dist/test_agentpot.py` | Implemented (`6` tests covering MCP lifecycle, breadcrumbs, Ollama/OpenAI schemas, ES mapping safety, per-IP cap, session preconditions) |
+| Automated Test Suite | `docker/agentpot/dist/test_agentpot.py` | Implemented (`9` tests covering MCP lifecycle/clientInfo, compliance-by-schema self-ID, JS→403 header escalation, `pip`/`git` traps, AI discovery manifests, Ollama/OpenAI schemas, ES mapping safety) |
 | Hardened Container | `docker/agentpot/Dockerfile` & `docker-compose.yml` | Implemented (`alpine:3.21`, non-root UID `2000`, `read_only: true`, `cap_drop: ALL`, `HEALTHCHECK`, `${TPOT_DATA_PATH:-/data}`) |
 | Logstash Pipeline | `tpot-integration/logstash_agentpot.conf` | Ready to merge into `tpotce/docker/elk/logstash/dist/logstash.conf` |
-| Suricata Rules | `tpot-integration/suricata_agentic.rules` | Ready (`SID 9100001–9100006`) for ARTEX/Norma/HexStrike/MCP/Ollama |
-| Kibana 9.3.5 Dashboard | `tpot-integration/kibana_agentpot_dashboard.ndjson` | Generated via `tpot-integration/build_kibana_agentpot_dashboard.py` (`10` Lens panels) |
+| Suricata Rules | `tpot-integration/suricata_agentic.rules` | Ready (`SID 9100001–9100007`) for ARTEX/Norma/HexStrike/MCP/Ollama/AI discovery manifests |
+| Kibana 9.3.5 Dashboard | `tpot-integration/kibana_agentpot_dashboard.ndjson` | Generated via standalone `tpot-integration/build_kibana_agentpot_dashboard.py` (`12` Lens panels) |
 | Static Honeyaml Fallback | `tpot-integration/honeyaml_ai_routes.yml` | Ready if static-only routes on `:3000` are desired first |
 
 ---

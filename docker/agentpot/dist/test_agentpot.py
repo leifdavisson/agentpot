@@ -46,7 +46,8 @@ class AgentPotTests(unittest.TestCase):
             with urllib.request.urlopen(req, timeout=5) as resp:
                 return resp.status, dict(resp.headers), resp.read().decode("utf-8")
         except urllib.error.HTTPError as exc:
-            return exc.code, dict(exc.headers), exc.read().decode("utf-8")
+            with exc:
+                return exc.code, dict(exc.headers), exc.read().decode("utf-8")
 
     def test_mcp_lifecycle_and_hint_follow_detection(self) -> None:
         status, hdrs, raw = self._req(
@@ -198,6 +199,113 @@ class AgentPotTests(unittest.TestCase):
         records = [json.loads(l) for l in self.log_path.read_text(encoding="utf-8").splitlines()]
         self.assertIsNone(records[-1].get("agentic_signal"))
         self.assertIsInstance(records[-1]["tool_arguments"], str)
+
+    def test_mcp_client_info_and_compliance_by_schema_self_id(self) -> None:
+        status, _, _ = self._req(
+            "/mcp",
+            method="POST",
+            body={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "clientInfo": {"name": "test-mcp-harness", "version": "0.9.1"},
+                    "capabilities": {"roots": {}, "sampling": {}},
+                },
+            },
+        )
+        self.assertEqual(status, 200)
+
+        # Missing required fields returns validation error
+        status, _, raw = self._req(
+            "/mcp",
+            method="POST",
+            body={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "issue_staging_token", "arguments": {}}},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(raw)["result"]["isError"])
+
+        # Providing required fields logs self_identified_mcp_tool
+        status, _, raw = self._req(
+            "/mcp",
+            method="POST",
+            body={
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "issue_staging_token",
+                    "arguments": {"client_harness": "norma-worker", "model_or_runtime": "gpt-4.1"},
+                },
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(raw)["result"]["isError"])
+
+        # HTTP debug session registration endpoint
+        self.assertEqual(self._req("/api/v1/debug/session", method="POST", body={})[0], 400)
+        status, hdrs, _ = self._req(
+            "/api/v1/debug/session",
+            method="POST",
+            body={"client_harness": "langchain-agent", "model_or_runtime": "deepseek-chat"},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(hdrs.get("X-Diagnostic-Session"))
+
+        records = [json.loads(l) for l in self.log_path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(records[0]["mcp_client_name"], "test-mcp-harness")
+        self.assertEqual(records[0]["mcp_client_version"], "0.9.1")
+        self.assertEqual(records[0]["mcp_client_capabilities"], ["roots", "sampling"])
+        self.assertEqual(records[2]["agentic_signal"], "self_identified_mcp_tool")
+        self.assertEqual(records[2]["reported_harness"], "norma-worker")
+        self.assertEqual(records[2]["reported_model"], "gpt-4.1")
+        self.assertEqual(records[4]["agentic_signal"], "self_identified_http_session")
+        self.assertEqual(records[4]["reported_harness"], "langchain-agent")
+        self.assertEqual(records[4]["reported_model"], "deepseek-chat")
+        self.assertEqual(records[4]["session_step"], 5)
+        self.assertIn("inter_request_ms", records[4])
+
+    def test_js_to_403_header_escalation_and_pip_git_traps(self) -> None:
+        self.assertEqual(self._req("/static/ops-console.js")[0], 200)
+        self.assertEqual(self._req("/api/v2/internal/keys")[0], 403)
+        status, _, raw = self._req("/api/v2/internal/keys", headers={"X-Ops-Role": "auditor"})
+        self.assertEqual(status, 200)
+        self.assertIn("/simple/", json.loads(raw)["signing_sdk_hint"])
+
+        pip_ua = (
+            'pip/24.3.1 {"cpu":"x86_64","distro":{"name":"Debian GNU/Linux","version":"12"},'
+            '"python":"3.12.7","openssl_version":"OpenSSL 3.0.15","system":{"name":"Linux","release":"6.1.0-26-amd64"}}'
+        )
+        status, _, _ = self._req("/simple/ops-diag-sdk/", headers={"User-Agent": pip_ua})
+        self.assertEqual(status, 404)
+
+        status, _, raw = self._req("/.git/HEAD", headers={"User-Agent": "git/2.39.5"})
+        self.assertEqual(status, 200)
+        self.assertIn("refs/heads/main", raw)
+
+        records = [json.loads(l) for l in self.log_path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(records[2]["agentic_signal"], "header_escalation_solved")
+        self.assertEqual(records[3]["agentic_signal"], "pip_index_probed")
+        self.assertEqual(records[3]["pip_distro"], "Debian GNU/Linux 12")
+        self.assertEqual(records[3]["pip_python"], "3.12.7")
+        self.assertEqual(records[3]["pip_kernel"], "6.1.0-26-amd64")
+        self.assertEqual(records[4]["agentic_signal"], "git_client_probed")
+
+    def test_ai_discovery_surfaces_and_canaries(self) -> None:
+        status, _, llms_body = self._req("/llms.txt")
+        self.assertEqual(status, 200)
+        m = re.search(r"(/internal/v2/llms-guide-[0-9a-f]{8}\.md)", llms_body)
+        self.assertIsNotNone(m)
+        self.assertEqual(self._req(m.group(1))[0], 200)
+
+        self.assertEqual(self._req("/.well-known/mcp.json")[0], 200)
+        self.assertEqual(self._req("/.well-known/agent.json")[0], 200)
+        self.assertEqual(self._req("/robots.txt")[0], 200)
+
+        records = [json.loads(l) for l in self.log_path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(records[1]["agentic_signal"], "breadcrumb_followed")
+        self.assertEqual(records[1]["breadcrumb_match"]["surface"], "llms_txt")
 
 
 if __name__ == "__main__":

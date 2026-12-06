@@ -334,6 +334,33 @@ def build_agentpot_dashboard() -> dict:
                 ("Unique IPs", "unique_count", "src_ip.keyword"),
             ],
         ),
+        datatable_panel(
+            "p-ag-self-id-table",
+            "Self-Identified Harnesses & Models (MCP / Debug Session)",
+            {"x": 0, "y": 50, "w": 24, "h": 15},
+            [
+                ("Reported Harness", "reported_harness.keyword", 20),
+                ("Reported Model", "reported_model.keyword", 3),
+                ("MCP Client", "mcp_client_name.keyword", 2),
+            ],
+            [("Events", "count", "___records___")],
+            query="_exists_:reported_harness or _exists_:mcp_client_name",
+        ),
+        datatable_panel(
+            "p-ag-pip-table",
+            "Attacker Container Fingerprints (pip User-Agent Trap)",
+            {"x": 24, "y": 50, "w": 24, "h": 15},
+            [
+                ("Distro", "pip_distro.keyword", 20),
+                ("Python", "pip_python.keyword", 3),
+                ("Kernel", "pip_kernel.keyword", 2),
+            ],
+            [
+                ("Probes", "count", "___records___"),
+                ("Unique IPs", "unique_count", "src_ip.keyword"),
+            ],
+            query="_exists_:pip_distro or _exists_:pip_python",
+        ),
     ]
 
     return {
