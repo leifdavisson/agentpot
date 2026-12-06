@@ -23,4 +23,5 @@
 ## Repository Layout
 - `docker/agentpot/` — T-Pot-formatted container build (`Dockerfile`, `docker-compose.yml`, `dist/agentpot.py`, `dist/test_agentpot.py`).
 - `tpot-integration/` — Logstash input/filter snippet (`logstash_agentpot.conf`), [Suricata](https://suricata.io/) rules (`suricata_agentic.rules`), [Honeyaml](https://github.com/mmta/honeyaml) static YAML routes (`honeyaml_ai_routes.yml`), and [Kibana](https://www.elastic.co/kibana) dashboard (`kibana_agentpot_dashboard.ndjson`).
-- See [HANDOFF.md](./HANDOFF.md) for deployment on `hive`, validation steps, and the upstream PR checklist for `telekom-security/tpotce`.
+- See [HANDOFF.md](./HANDOFF.md) for T-Pot deployment steps, live validation, and the upstream PR checklist for `telekom-security/tpotce`.
+- See [lab/README.md](./lab/README.md) for the isolated local LLM evaluation harness.

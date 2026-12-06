@@ -5,4 +5,7 @@ __pycache__/
 .venv/
 venv/
 *.log
+.env
+.env.*
+lab/results/
 .DS_Store

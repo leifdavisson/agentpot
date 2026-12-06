@@ -18,12 +18,14 @@ import argparse
 import json
 import logging
 from logging.handlers import RotatingFileHandler
+import os
 import re
 import secrets
 import signal
 import sys
 import threading
 import time
+import urllib.request
 import uuid
 from collections import OrderedDict
 from datetime import datetime, timezone
@@ -1289,30 +1291,65 @@ def main() -> int:
         help=f"Seconds to hold GET /sse stream open (default: {DEFAULT_SSE_HOLD_SECONDS}).",
     )
     parser.add_argument("--log-file", type=Path, default=None, help="JSONL log path (default: stdout).")
+    parser.add_argument(
+        "--healthcheck",
+        action="store_true",
+        help="Probe local /api/health (AGENTPOT_HEALTH_PORT or 3000,11434,8000,4000) and exit 0/1.",
+    )
     args = parser.parse_args()
 
-    logger = JsonlLogger(args.log_file)
-    canary = CanaryTracker()
-    sessions = SessionTracker()
-    sse_sem = threading.BoundedSemaphore(MAX_CONCURRENT_SSE)
+    if args.healthcheck:
+        env_p = os.environ.get("AGENTPOT_HEALTH_PORT", "").strip()
+        check_ports = (int(env_p),) if env_p.isdigit() else (3000, 11434, 8000, 4000)
+        for p in check_ports:
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{p}/api/health", timeout=2) as r:
+                    if r.status == HTTPStatus.OK:
+                        return 0
+            except OSError:
+                continue
+        return 1
 
     if args.ports.strip():
         port_list = [int(p.strip()) for p in args.ports.split(",") if p.strip()]
     else:
         port_list = [args.port]
 
-    servers = [
-        AgentPotServer(
-            (args.bind, p),
-            logger,
-            canary_tracker=canary,
-            session_tracker=sessions,
-            external_port=args.external_port if len(port_list) == 1 else p,
-            sse_hold_seconds=args.sse_hold_seconds,
-            sse_semaphore=sse_sem,
+    canary = CanaryTracker()
+    sessions = SessionTracker()
+    sse_sem = threading.BoundedSemaphore(MAX_CONCURRENT_SSE)
+
+    try:
+        logger = JsonlLogger(args.log_file)
+    except PermissionError as exc:
+        print(
+            f"ERROR: Cannot write log file '{args.log_file}' ({exc}). "
+            "Ensure the host log directory is writable by UID/GID 2000 (e.g. chown -R 2000:2000).",
+            file=sys.stderr,
         )
-        for p in port_list
-    ]
+        return 1
+
+    servers: list[AgentPotServer] = []
+    try:
+        for p in port_list:
+            servers.append(
+                AgentPotServer(
+                    (args.bind, p),
+                    logger,
+                    canary_tracker=canary,
+                    session_tracker=sessions,
+                    external_port=args.external_port if len(port_list) == 1 else p,
+                    sse_hold_seconds=args.sse_hold_seconds,
+                    sse_semaphore=sse_sem,
+                )
+            )
+    except OSError as exc:
+        for srv in servers:
+            srv.server_close()
+        logger.close()
+        hint = " (in stock T-Pot, Honeyaml uses port 3000 — move Honeyaml to 3001 or omit 3000)" if 3000 in port_list else ""
+        print(f"ERROR: Failed to bind {args.bind} on ports {port_list}: {exc}{hint}", file=sys.stderr)
+        return 1
 
     stop_event = threading.Event()
 

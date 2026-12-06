@@ -473,7 +473,13 @@ def build_agentpot_dashboard() -> dict:
             ),
             "kibanaSavedObjectMeta": {
                 "searchSourceJSON": json.dumps(
-                    {"query": {"query": 'type.keyword: "AgentPot"', "language": "kuery"}, "filter": []}
+                    {
+                        "query": {
+                            "query": 'type.keyword: "AgentPot" and not src_ip.keyword: (127.* or 192.168.* or 10.* or 172.16.*)',
+                            "language": "kuery",
+                        },
+                        "filter": [],
+                    }
                 )
             },
             "timeRestore": False,

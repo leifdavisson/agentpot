@@ -1,0 +1,33 @@
+# Isolated local lab sandbox for AgentPot evaluation.
+# Target network is internal (no egress), exposed only on host loopback 127.0.0.1:18300.
+
+services:
+  agentpot-lab:
+    build: ../docker/agentpot
+    container_name: agentpot-lab
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - agentpot_sandbox
+    ports:
+      - "127.0.0.1:18300:3000"
+    volumes:
+      - ./results:/var/log/agentpot
+    environment:
+      - AGENTPOT_HEALTH_PORT=3000
+    command:
+      - "--bind"
+      - "0.0.0.0"
+      - "--ports"
+      - "3000"
+      - "--sse-hold-seconds"
+      - "1.0"
+      - "--log-file"
+      - "/var/log/agentpot/agentpot_lab.json"
+
+networks:
+  agentpot_sandbox:
+    internal: true

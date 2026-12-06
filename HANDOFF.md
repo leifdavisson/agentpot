@@ -7,7 +7,7 @@
 
 ## 1. Background & Motivation
 
-Telemetry collected on **`hive`** (`172.16.1.10`, T-Pot `24.04.1`) between `2026-11-30` and `2026-12-06` revealed active internet-wide reconnaissance targeting AI/LLM and Model Context Protocol (MCP) endpoints (`128` targeted events across `Honeyaml` `:3000` and `Suricata`):
+Telemetry collected on a T-Pot `24.04.1` sensor between `2026-11-30` and `2026-12-06` revealed active internet-wide reconnaissance targeting AI/LLM and Model Context Protocol (MCP) endpoints (`128` targeted events across `Honeyaml` `:3000` and `Suricata`):
 - `POST /mcp` + `GET /sse` sweeps using `python-httpx/0.28.1` (`185.226.197.47`) and sub-second AWS EC2 bursts (`18.97.26.54`, `44.220.188.*`)
 - Ollama `/api/tags` and OpenAI `/v1/models` probes (`39.109.63.250`, `curl/8.4.0`)
 - Automated `/api/mcp`, `/mcp`, `/sse` discovery (`Infrawatch/1.0`)
@@ -32,11 +32,11 @@ Currently, T-Pot's `Honeyaml` on port `3000` returns static stub responses (e.g.
 
 ---
 
-## 3. Architecture & Port Strategy on `hive`
+## 3. Architecture & Port Strategy on T-Pot
 
 ### Port Collision Alert (`3000` vs `Honeyaml`) — Important for T-Pot Install & Upstream PR
-In stock T-Pot, **`Honeyaml`** binds host port **`3000`** (`3000:8080`). Overnight WAN telemetry on `hive` confirmed that real `/mcp`, `/api/mcp`, `/sse`, and `/api/tags` sweeps hit port **`3000`** first (and disconnect when `Honeyaml` replies with static `201` stubs).
-1. **Option A (Recommended — Deployed on `hive`):**
+In stock T-Pot, **`Honeyaml`** binds host port **`3000`** (`3000:8080`). Overnight WAN telemetry confirmed that real `/mcp`, `/api/mcp`, `/sse`, and `/api/tags` sweeps hit port **`3000`** first (and disconnect when `Honeyaml` replies with static `201` stubs).
+1. **Option A (Recommended):**
    - Reassign `Honeyaml` to **`3001:8080`** (preserves Honeyaml telemetry with zero data loss).
    - Bind **AgentPot** to **`3000, 4000, 8000, 11434`** (MCP/Open WebUI, LiteLLM Proxy, ChromaDB/vLLM/FastMCP, Ollama).
 2. **Option B (Zero-Touch Side-by-Side):**
@@ -50,28 +50,27 @@ In stock T-Pot, **`Honeyaml`** binds host port **`3000`** (`3000:8080`). Overnig
 
 ---
 
-## 4. Next Steps to Deploy on `hive` (Live Validation)
+## 4. Next Steps to Deploy on a T-Pot Host (Live Validation)
 
-1. **Copy project to `hive` (`172.16.1.10:64295`):**
+1. **Copy project to your T-Pot host (`192.0.2.10:64295`):**
    - Copy `docker/agentpot/` into `~/tpotce/docker/agentpot/`.
-   - Create `/data/agentpot/log` with ownership matching UID `2000` (`chown -R 2000:2000 /data/agentpot`).
+   - Create `${TPOT_DATA_PATH}/agentpot/log` with ownership matching UID/GID `2000` (`chown -R 2000:2000 ~/tpotce/data/agentpot`).
 2. **Wire Docker Compose & Logstash:**
-   - Add the `agentpot` service from `docker/agentpot/docker-compose.yml` to `~/tpotce/docker-compose.yml` (ensure `/data:/data` is mounted in `logstash`).
-   - Merge `tpot-integration/logstash_agentpot.conf` into `~/tpotce/docker/elk/logstash/dist/logstash.conf` (place the `filter` block before T-Pot's shared `geoip` / `ip_rep` / `useragent` filters).
+   - Add the `agentpot` service from `docker/agentpot/docker-compose.yml` to `~/tpotce/docker-compose.yml` (and move `honeyaml` to `3001:8080` if using Option A).
+   - Merge `tpot-integration/logstash_agentpot.conf` into `~/tpotce/docker/elk/logstash/dist/logstash.conf` (place the `filter` block before T-Pot's shared `geoip` / `ip_rep` filters) and bind-mount it into `logstash` if not rebuilding the ELK image.
 3. **Add Suricata Rules & Kibana Dashboard:**
-   - Append `tpot-integration/suricata_agentic.rules` to T-Pot's local Suricata rules and reload Suricata.
-   - Import `tpot-integration/kibana_agentpot_dashboard.ndjson` into Kibana (`Stack Management -> Saved Objects -> Import` or via `../import_kibana_dashboard.py --file ...`).
+   - Stage `tpot-integration/suricata_agentic.rules` for Suricata if cross-port detection is desired.
+   - Import `tpot-integration/kibana_agentpot_dashboard.ndjson` into Kibana (`Stack Management -> Saved Objects -> Import`).
 4. **Rebuild & Smoke-Test:**
    ```bash
-   sudo systemctl stop tpot
    cd ~/tpotce && docker compose build agentpot
-   sudo systemctl start tpot
-   # Verify live MCP initialize & breadcrumb follow-up against port 11434 (or 3000):
-   curl -s -X POST http://172.16.1.10:11434/mcp -H 'Content-Type: application/json' \
+   docker compose up -d --no-deps honeyaml agentpot logstash
+   # Verify live MCP initialize against port 3000 (or 11434):
+   curl -s -X POST http://192.0.2.10:3000/mcp -H 'Content-Type: application/json' \
      -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}'
    ```
 5. **Observe 7–14 Days of WAN Telemetry:**
-   - Monitor `type.keyword: "AgentPot"` and `_exists_:agentic_signal` in Kibana to see which scanners follow `html_root` / `openapi` / `dotenv` breadcrumbs or chain `initialize` -> `tools/list` -> `tools/call`.
+   - Monitor `>AgentPot (AI / MCP / LLM Honeypot)` in Kibana to see which scanners follow breadcrumbs, escalate headers, replay canary tokens, or chain `initialize` -> `tools/list` -> `tools/call`.
 
 ---
 
@@ -81,5 +80,5 @@ Before opening a PR against [telekom-security/tpotce](https://github.com/telekom
 - [ ] Verify T-Pot's current `docker/` container conventions (`builder` vs runtime image, `tpot` UID/GID `2000`, `HEALTHCHECK`, `restart: always`, multi-arch `amd64`/`arm64` build compatibility).
 - [ ] Decide upstream port assignment (default `11434` for Ollama/LLM/MCP alongside `Honeyaml:3000`, or check maintainer preference via GitHub Issue/Discussion first).
 - [ ] Add `AgentPot` to T-Pot's `logstash.conf`, `tpot.yml` / compose profiles, and `ewsposter` / `kibana` saved objects if requested by maintainers.
-- [ ] Include captured sanitized field logs from `hive` in the PR description demonstrating real-world WAN MCP/LLM capture without false positives.
+- [ ] Include captured sanitized field logs in the PR description demonstrating real-world WAN MCP/LLM capture without false positives.
 - [ ] Preserve **GNU AGPLv3** licensing and direct backlinks to [Model Context Protocol](https://modelcontextprotocol.io/) and [Suricata](https://suricata.io/).
