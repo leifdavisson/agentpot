@@ -426,6 +426,14 @@ class AgentPotTests(unittest.TestCase):
         self.assertEqual(records[2]["agentic_signal"], "robots_disallow_violated")
         self.assertEqual(records[2]["intent_verdict"], "malicious_agent")
 
+    def test_known_offensive_agent_ua_flagged_on_first_hit(self) -> None:
+        status, _, _ = self._req("/", headers={"User-Agent": "norma/0.4.11 (artex-enrich)"})
+        self.assertEqual(status, 200)
+        records = [json.loads(l) for l in self.log_path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(records[0]["agentic_signal"], "known_offensive_agent_ua")
+        self.assertEqual(records[0]["intent_verdict"], "malicious_agent")
+        self.assertEqual(records[0]["attacker_persona"], "autonomous_ai_agent")
+
 
 if __name__ == "__main__":
     unittest.main()

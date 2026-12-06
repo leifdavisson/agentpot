@@ -228,7 +228,18 @@ class SessionTracker:
             "rag_collection_queried",
             "canary_token_replayed",
             "robots_disallow_violated",
+            "known_offensive_agent_ua",
         }
+    )
+    _OFFENSIVE_UA_TOKENS = (
+        "artex-enrich",
+        "norma/",
+        "hexstrike",
+        "cairn",
+        "pentagi",
+        "villager",
+        "strix-agent",
+        "xbow",
     )
     _MED_SIGNALS = frozenset(
         {
@@ -761,6 +772,8 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             else None
         )
         ua = self.headers.get("User-Agent", "")[:1024]
+        if not agentic_signal and any(tok in ua.lower() for tok in SessionTracker._OFFENSIVE_UA_TOKENS):
+            agentic_signal = "known_offensive_agent_ua"
         step, inter_ms, agent_score, actor_class, attacker_persona, intent_verdict = session_tracker.observe(
             src_ip, path, status, ua, agentic_signal, jrpc_method, t_name
         )
