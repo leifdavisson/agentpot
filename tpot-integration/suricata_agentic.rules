@@ -1,0 +1,11 @@
+# Defensive Suricata detection rules for Agentic Offensive Frameworks (ARTEX, HexStrike, CAIRN)
+# and AI/MCP endpoint reconnaissance.
+# Add to T-Pot's Suricata custom rules (/data/suricata/rules/local.rules or custom.rules).
+# Use unused high SIDs (e.g., 9100001+) to avoid collisions with Emerging Threats rules.
+
+alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"AGENTPOT Possible ARTEX Agent User-Agent Observed (artex-enrich)"; flow:established,to_server; http.user_agent; content:"artex-enrich"; nocase; classtype:attempted-recon; sid:9100001; rev:1;)
+alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"AGENTPOT Possible ARTEX/Norma Agent User-Agent Observed (norma/)"; flow:established,to_server; http.user_agent; content:"norma/"; nocase; classtype:attempted-recon; sid:9100002; rev:1;)
+alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"AGENTPOT Possible HexStrike Framework User-Agent Observed"; flow:established,to_server; http.user_agent; content:"HexStrike"; nocase; classtype:attempted-recon; sid:9100003; rev:1;)
+alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"AGENTPOT Model Context Protocol (MCP) POST Endpoint Probe"; flow:established,to_server; http.method; content:"POST"; http.uri; pcre:"/^\/(api\/)?mcp(\/|\?|$)/"; classtype:attempted-recon; sid:9100004; rev:2;)
+alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"AGENTPOT Model Context Protocol (MCP) SSE Transport Probe"; flow:established,to_server; http.method; content:"GET"; http.uri; pcre:"/^\/(mcp\/)?sse(\?|$)/"; classtype:attempted-recon; sid:9100005; rev:2;)
+alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"AGENTPOT Ollama / OpenAI Model Catalog Recon (/api/tags or /v1/models)"; flow:established,to_server; http.method; content:"GET"; http.uri; pcre:"/^\/(api\/tags|v1\/models)(\?|$)/"; classtype:attempted-recon; sid:9100006; rev:1;)

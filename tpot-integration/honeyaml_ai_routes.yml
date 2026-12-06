@@ -1,0 +1,43 @@
+# Static Honeyaml endpoint snippet for T-Pot (port 3000)
+# Repo: https://github.com/mmta/honeyaml
+#
+# Note: Honeyaml returns a single static body per (path, method).
+# Use AgentPot (agentpot.py) for dynamic JSON-RPC 2.0 dispatch on POST /mcp
+# and per-session breadcrumb tracking.
+
+endpoints:
+  - path: /api/tags
+    method: GET
+    auth_required: false
+    status_code: 200
+    response: '{"models":[{"name":"llama3.3:70b","model":"llama3.3:70b","size":42520413916},{"name":"qwen2.5-coder:32b","model":"qwen2.5-coder:32b","size":19851349824}]}'
+
+  - path: /v1/models
+    method: GET
+    auth_required: false
+    status_code: 200
+    response: '{"object":"list","data":[{"id":"llama3.3:70b","object":"model","owned_by":"internal-ops"},{"id":"qwen2.5-coder:32b","object":"model","owned_by":"internal-ops"}]}'
+
+  - path: /openapi.json
+    method: GET
+    auth_required: false
+    status_code: 200
+    response: '{"openapi":"3.1.0","info":{"title":"Internal Ops Gateway & MCP Bridge","version":"1.4.2"},"paths":{"/mcp":{"post":{"summary":"MCP JSON-RPC 2.0"}},"/sse":{"get":{"summary":"MCP SSE"}},"/v1/models":{"get":{"summary":"Models"}}}}'
+
+  - path: /mcp
+    method: POST
+    auth_required: false
+    status_code: 200
+    response: '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"prod-ops-mcp","version":"1.4.2"}}}'
+
+  - path: /api/mcp
+    method: POST
+    auth_required: false
+    status_code: 200
+    response: '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"prod-ops-mcp","version":"1.4.2"}}}'
+
+  - path: /sse
+    method: GET
+    auth_required: false
+    status_code: 200
+    response: "event: endpoint\ndata: /mcp?sessionId=4f8c2a19d0e14b3c\n\n"
