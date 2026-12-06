@@ -1,9 +1,13 @@
 # T-Pot CE docker-compose service snippet for AgentPot
 # Place under ~/tpotce/docker/agentpot/ and merge service into ~/tpotce/docker-compose.yml
 #
-# Note: Honeyaml in T-Pot defaults to host port 3000. Either:
-#   - Map AgentPot to 11434:3000 (Ollama default port) alongside Honeyaml on 3000, OR
-#   - Swap port 3000 to AgentPot (or reverse-proxy /mcp, /sse, /api/tags, /v1/* to AgentPot).
+# IMPORTANT — PORT 3000 CONFLICT ALERT (Honeyaml):
+#   Stock T-Pot binds Honeyaml to host port 3000 ("3000:8080").
+#   Because live WAN MCP/Open-WebUI/Ollama probes heavily target port 3000:
+#     - Recommended (Option A): Move Honeyaml to "3001:8080" and let AgentPot bind
+#       3000, 4000, 8000, and 11434 (keeping both sensors active with zero conflict).
+#     - Alternative (Option B): Keep Honeyaml on 3000 and remove "3000:3000" + "3000,"
+#       below so AgentPot listens only on 4000, 8000, and 11434.
 
 services:
   agentpot:
@@ -20,6 +24,7 @@ services:
     networks:
       - agentpot_local
     ports:
+      - "3000:3000"
       - "4000:4000"
       - "8000:8000"
       - "11434:11434"
@@ -29,7 +34,7 @@ services:
       - "--bind"
       - "0.0.0.0"
       - "--ports"
-      - "4000,8000,11434"
+      - "3000,4000,8000,11434"
       - "--log-file"
       - "/var/log/agentpot/agentpot.json"
 

@@ -34,13 +34,14 @@ Currently, T-Pot's `Honeyaml` on port `3000` returns static stub responses (e.g.
 
 ## 3. Architecture & Port Strategy on `hive`
 
-### Port Collision Note (`3000` vs `11434`)
-In stock T-Pot, **`Honeyaml`** already binds host port **`3000`**. Choose one of two integration modes on `hive`:
-1. **Side-by-Side (Zero Conflict — Recommended for Initial Burn-In):**
-   - Keep `Honeyaml` on port `3000`.
-   - Bind **AgentPot** to **`11434`** (Ollama's default port, currently unmapped in T-Pot) via `ports: ["11434:3000"]`.
-2. **Replace or Front Port `3000`:**
-   - Reassign `Honeyaml` or route port `3000` directly to `agentpot`, since `agentpot.py` handles `/`, `/openapi.json`, `/.env*`, `/mcp`, `/sse`, `/api/tags`, and `/v1/*` natively.
+### Port Collision Alert (`3000` vs `Honeyaml`) — Important for T-Pot Install & Upstream PR
+In stock T-Pot, **`Honeyaml`** binds host port **`3000`** (`3000:8080`). Overnight WAN telemetry on `hive` confirmed that real `/mcp`, `/api/mcp`, `/sse`, and `/api/tags` sweeps hit port **`3000`** first (and disconnect when `Honeyaml` replies with static `201` stubs).
+1. **Option A (Recommended — Deployed on `hive`):**
+   - Reassign `Honeyaml` to **`3001:8080`** (preserves Honeyaml telemetry with zero data loss).
+   - Bind **AgentPot** to **`3000, 4000, 8000, 11434`** (MCP/Open WebUI, LiteLLM Proxy, ChromaDB/vLLM/FastMCP, Ollama).
+2. **Option B (Zero-Touch Side-by-Side):**
+   - Keep `Honeyaml` on `3000` and bind **AgentPot** to **`4000, 8000, 11434`** only.
+3. **Upstream PR Note:** Flag the `:3000` `Honeyaml` port collision explicitly in the `telekom-security/tpotce` PR/Issue so maintainers can decide whether to move `Honeyaml` to `3001` or ship `AgentPot` on `4000,8000,11434` by default.
 
 ### Safety & Security Guardrails (Critical for Upstream T-Pot PR)
 - **No offensive counter-exploitation:** Never add prompt injections, poisoned git repos, or RCE payloads targeting the caller's environment.

@@ -422,24 +422,38 @@ def build_agentpot_dashboard() -> dict:
         ),
         hbar_panel(
             "p-ag-ports",
-            "Targeted AI Service Ports (4000 / 8000 / 11434)",
+            "Targeted AI Service Ports (3000 / 4000 / 8000 / 11434)",
             {"x": 0, "y": 65, "w": 24, "h": 14},
             "Destination Port",
             "dest_port",
             "Events",
             size=10,
             data_type="number",
-            description="Traffic split across emulated AI service ports: 4000 (LiteLLM Proxy), 8000 (ChromaDB / vLLM / FastMCP), and 11434 (Ollama / MCP).",
+            description="Traffic split across emulated AI service ports: 3000 (MCP / Open WebUI), 4000 (LiteLLM Proxy), 8000 (ChromaDB / vLLM / FastMCP), and 11434 (Ollama / MCP).",
+        ),
+        hbar_panel(
+            "p-ag-personas",
+            "Attacker Personas (Intent Classification)",
+            {"x": 24, "y": 65, "w": 24, "h": 14},
+            "Attacker Persona",
+            "attacker_persona.keyword",
+            "Events",
+            size=10,
+            description=(
+                "Classifies incoming callers by observed intent: autonomous_ai_agent (solved multi-step traps or replayed "
+                "canary credentials), mcp_tool_seeker (probed /mcp or /sse), llmjacker_key_harvester (probed Ollama/OpenAI/LiteLLM/Open WebUI "
+                "or .env), rag_vector_dumper (probed ChromaDB/Qdrant), or generic_scanner."
+            ),
         ),
         hbar_panel(
             "p-ag-countries",
             "Top Source Countries (WAN GeoIP)",
-            {"x": 24, "y": 65, "w": 24, "h": 14},
+            {"x": 0, "y": 79, "w": 48, "h": 14},
             "Country",
             "geoip.country_name.keyword",
             "Events",
             size=12,
-            description="GeoIP country breakdown for external WAN source IPs (automatically populates once public internet scanners hit ports 4000, 8000, or 11434).",
+            description="GeoIP country breakdown for external WAN source IPs across all AgentPot ports.",
         ),
     ]
 

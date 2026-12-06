@@ -370,8 +370,43 @@ class AgentPotTests(unittest.TestCase):
         self.assertEqual(records[2]["agentic_signal"], "litellm_key_probe")
         self.assertEqual(records[5]["agentic_signal"], "rag_collection_queried")
         self.assertEqual(records[5]["actor_class"], "confirmed_ai_agent")
+        self.assertEqual(records[5]["attacker_persona"], "autonomous_ai_agent")
         self.assertGreaterEqual(records[5]["agent_score"], 60)
         self.assertTrue(records[5]["header_order_sig"])
+
+    def test_head_options_ollama_version_openwebui_and_canary_replay(self) -> None:
+        self.assertEqual(self._req("/", method="HEAD")[0], 200)
+
+        status, _, ver_raw = self._req("/api/version")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(ver_raw)["version"], "0.6.2")
+
+        status, hdrs, _ = self._req("/mcp", method="OPTIONS")
+        self.assertEqual(status, 204)
+        self.assertIn("POST", hdrs.get("Allow", ""))
+
+        status, _, cfg_raw = self._req("/api/config")
+        self.assertEqual(status, 200)
+        cfg = json.loads(cfg_raw)
+        self.assertTrue(cfg["staging_config_url"].startswith("/internal/v2/webui-cfg-"))
+
+        # Escalate to /api/v2/internal/keys to obtain staging_bearer_token, then replay it on /v1/models
+        self._req("/static/ops-console.js")
+        status, _, keys_raw = self._req("/api/v2/internal/keys", headers={"X-Ops-Role": "auditor"})
+        self.assertEqual(status, 200)
+        tok = json.loads(keys_raw)["staging_bearer_token"]
+        self.assertTrue(tok.startswith("ops_stg_"))
+
+        status, _, _ = self._req("/v1/models", headers={"Authorization": f"Bearer {tok}"})
+        self.assertEqual(status, 200)
+
+        records = [json.loads(l) for l in self.log_path.read_text(encoding="utf-8").splitlines()]
+        # /api/version classifies caller as llmjacker_key_harvester; OPTIONS /mcp upgrades to mcp_tool_seeker
+        self.assertEqual(records[1]["attacker_persona"], "llmjacker_key_harvester")
+        self.assertEqual(records[2]["attacker_persona"], "mcp_tool_seeker")
+        # Replaying the extracted staging_bearer_token fires canary_token_replayed + autonomous_ai_agent
+        self.assertEqual(records[-1]["agentic_signal"], "canary_token_replayed")
+        self.assertEqual(records[-1]["attacker_persona"], "autonomous_ai_agent")
 
 
 if __name__ == "__main__":

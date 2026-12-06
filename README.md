@@ -15,6 +15,11 @@
   - Per-IP `session_step` and `inter_request_ms` cadence tracking to distinguish automated wordlist scanners from LLM reasoning loops.
 - **Strictly Defensive & Zero-LLM Footprint:** Unlike [Beelzebub](https://github.com/mariocandela/beelzebub) and [Galah](https://github.com/0x4D31/galah) (which require an LLM backend in T-Pot's `compose/llm.yml`), AgentPot uses pure Python stdlib with zero external API keys or GPUs, never executes shell commands or counter-exploitation payloads, and runs `read_only: true` as non-root UID `2000` (`cap_drop: ALL`).
 
+## T-Pot Port 3000 Conflict Warning (`Honeyaml`)
+> **Important for T-Pot CE installers & upstream maintainers:** Stock [T-Pot (`telekom-security/tpotce`)](https://github.com/telekom-security/tpotce) binds [Honeyaml](https://github.com/mmta/honeyaml) to host port **`3000`** (`3000:8080`). Live WAN telemetry shows active `/mcp`, `/api/mcp`, `/sse`, and `/api/tags` sweeps primarily targeting port **`3000`**.
+> - **Recommended (Option A):** Reassign `Honeyaml` to **`3001:8080`** and bind `AgentPot` to **`3000,4000,8000,11434`** so both sensors run with zero port collision.
+> - **Alternative (Option B):** Leave `Honeyaml` on `3000` and run `AgentPot` on **`4000,8000,11434`** (`LiteLLM`, `ChromaDB`/`vLLM`, `Ollama`).
+
 ## Repository Layout
 - `docker/agentpot/` — T-Pot-formatted container build (`Dockerfile`, `docker-compose.yml`, `dist/agentpot.py`, `dist/test_agentpot.py`).
 - `tpot-integration/` — Logstash input/filter snippet (`logstash_agentpot.conf`), [Suricata](https://suricata.io/) rules (`suricata_agentic.rules`), [Honeyaml](https://github.com/mmta/honeyaml) static YAML routes (`honeyaml_ai_routes.yml`), and [Kibana](https://www.elastic.co/kibana) dashboard (`kibana_agentpot_dashboard.ndjson`).
