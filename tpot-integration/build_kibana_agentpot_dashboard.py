@@ -103,7 +103,7 @@ def _unique_col(label: str, field: str) -> dict:
     }
 
 
-def _terms_col(label: str, field: str, size: int, order_col: str) -> dict:
+def _terms_col(label: str, field: str, size: int, order_col: str, missing_bucket: bool = False) -> dict:
     return {
         "label": label,
         "dataType": "string",
@@ -116,7 +116,7 @@ def _terms_col(label: str, field: str, size: int, order_col: str) -> dict:
             "orderBy": {"type": "column", "columnId": order_col},
             "orderDirection": "desc",
             "otherBucket": False,
-            "missingBucket": False,
+            "missingBucket": missing_bucket,
         },
         "customLabel": True,
     }
@@ -226,6 +226,7 @@ def datatable_panel(
     dim_specs: list[tuple[str, str, int]],
     metric_specs: list[tuple[str, str, str]],
     query: str = "",
+    missing_bucket_all: bool = False,
 ) -> tuple[dict, dict]:
     layer_id = f"l-{panel_id}"
     cols: dict = {}
@@ -235,7 +236,7 @@ def datatable_panel(
     first_metric_id = "m0"
     for idx, (label, field, size) in enumerate(dim_specs):
         cid = f"d{idx}"
-        cols[cid] = _terms_col(label, field, size, first_metric_id)
+        cols[cid] = _terms_col(label, field, size, first_metric_id, missing_bucket=(missing_bucket_all or idx > 0))
         order.append(cid)
         vis_cols.append({"columnId": cid, "isTransposed": False})
 
@@ -345,6 +346,7 @@ def build_agentpot_dashboard() -> dict:
             ],
             [("Events", "count", "___records___")],
             query="_exists_:reported_harness or _exists_:mcp_client_name",
+            missing_bucket_all=True,
         ),
         datatable_panel(
             "p-ag-pip-table",
