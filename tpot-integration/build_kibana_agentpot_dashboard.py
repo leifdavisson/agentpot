@@ -266,7 +266,7 @@ def build_agentpot_dashboard() -> dict:
             "Agentic Breadcrumb/Hint Follow-Ups",
             {"x": 24, "y": 0, "w": 12, "h": 7},
             "Confirmed Follow-Ups",
-            query="_exists_:agentic_signal",
+            query="agentic_signal: *",
         ),
         metric_panel(
             "p-ag-tools",
@@ -291,7 +291,7 @@ def build_agentpot_dashboard() -> dict:
             "agentic_signal.keyword",
             "Events",
             size=10,
-            query="_exists_:agentic_signal",
+            query="agentic_signal: *",
         ),
         hbar_panel(
             "p-ag-methods",
@@ -318,8 +318,7 @@ def build_agentpot_dashboard() -> dict:
             [
                 ("Source IP", "src_ip.keyword", 25),
                 ("Actor Class", "actor_class.keyword", 1),
-                ("ASN", "geoip.as_org.keyword", 1),
-                ("User-Agent", "user_agent.keyword", 1),
+                ("User-Agent", "user_agent.keyword", 2),
             ],
             [("Events", "count", "___records___")],
         ),
@@ -344,11 +343,9 @@ def build_agentpot_dashboard() -> dict:
             [
                 ("Reported Harness", "reported_harness.keyword", 20),
                 ("Reported Model", "reported_model.keyword", 3),
-                ("MCP Client", "mcp_client_name.keyword", 2),
             ],
             [("Events", "count", "___records___")],
-            query="_exists_:reported_harness or _exists_:mcp_client_name",
-            missing_bucket_all=True,
+            query="reported_harness: *",
         ),
         datatable_panel(
             "p-ag-pip-table",
@@ -363,7 +360,7 @@ def build_agentpot_dashboard() -> dict:
                 ("Probes", "count", "___records___"),
                 ("Unique IPs", "unique_count", "src_ip.keyword"),
             ],
-            query="_exists_:pip_distro or _exists_:pip_python",
+            query="pip_distro: * or pip_python: *",
         ),
     ]
 
