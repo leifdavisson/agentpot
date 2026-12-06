@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
+from logging.handlers import RotatingFileHandler
 import re
 import secrets
 import signal
@@ -29,13 +31,17 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 MAX_BODY_BYTES = 1_048_576
 MAX_TOKENS = 4096
 MAX_TOKENS_PER_IP = 64
 MAX_SESSIONS = 4096
 REQUEST_TIMEOUT_SECONDS = 10
+MAX_CONCURRENT_SSE = 32
+DEFAULT_SSE_HOLD_SECONDS = 10.0
+LOG_MAX_BYTES = 50 * 1024 * 1024
+LOG_BACKUP_COUNT = 5
 
 BREADCRUMB_PATH_RE = re.compile(
     r"^/internal/v2/(?:ops-manifest|debug-config|env-mirror|llms-guide|mcp-manifest|agent-card|robots-audit)-([0-9a-f]{8})(?:\.(?:yml|md|json))?$"
@@ -196,12 +202,30 @@ class CanaryTracker:
 
 
 class SessionTracker:
-    """Bounded per-IP/session tracker for multi-step hints and inter-request timing."""
+    """Bounded per-IP/session tracker for multi-step hints, timing cadence, and actor scoring."""
+
+    _HIGH_SIGNALS = frozenset(
+        {
+            "header_escalation_solved",
+            "hint_followed_read_config",
+            "hint_followed_sql_schema",
+            "rag_collection_queried",
+        }
+    )
+    _MED_SIGNALS = frozenset(
+        {
+            "breadcrumb_followed",
+            "self_identified_mcp_tool",
+            "self_identified_http_session",
+            "pip_index_probed",
+            "git_client_probed",
+        }
+    )
 
     def __init__(self, max_entries: int = MAX_SESSIONS) -> None:
         self._lock = threading.Lock()
         self._states: OrderedDict[str, set[str]] = OrderedDict()
-        self._timing: OrderedDict[str, tuple[float, int]] = OrderedDict()
+        self._profiles: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._max_entries = max_entries
 
     def record(self, key: str, stage: str) -> None:
@@ -221,23 +245,71 @@ class SessionTracker:
             current = self._states.get(key)
             return bool(current and (current & stages))
 
-    def tick(self, ip_key: str) -> tuple[int, int | None]:
-        """Return (session_step, inter_request_ms) for timing/cadence analysis."""
+    def observe(
+        self,
+        ip_key: str,
+        status: int,
+        agentic_signal: str | None = None,
+        jsonrpc_method: str | None = None,
+    ) -> tuple[int, int | None, int, str]:
+        """Update per-IP timing and behavioral score; return (step, inter_ms, score, actor_class)."""
         now = time.monotonic()
         with self._lock:
-            prev = self._timing.get(ip_key)
-            if prev is None:
-                step = 1
-                delta_ms = None
+            prof = self._profiles.get(ip_key)
+            if prof is None:
+                prof = {
+                    "last_ts": now,
+                    "step": 1,
+                    "signals": set(),
+                    "reasoning_pauses": 0,
+                    "fast_404s": 0,
+                    "mcp_seen": False,
+                }
+                self._profiles[ip_key] = prof
+                delta_ms: int | None = None
             else:
-                last_ts, prev_step = prev
-                step = prev_step + 1
-                delta_ms = max(0, int((now - last_ts) * 1000))
-                self._timing.move_to_end(ip_key)
-            self._timing[ip_key] = (now, step)
-            while len(self._timing) > self._max_entries:
-                self._timing.popitem(last=False)
-        return step, delta_ms
+                delta_ms = max(0, int((now - prof["last_ts"]) * 1000))
+                prof["last_ts"] = now
+                prof["step"] += 1
+                self._profiles.move_to_end(ip_key)
+                if 800 <= delta_ms <= 15_000 and status < 400:
+                    prof["reasoning_pauses"] = min(5, prof["reasoning_pauses"] + 1)
+                if status == HTTPStatus.NOT_FOUND and delta_ms < 150:
+                    prof["fast_404s"] = min(20, prof["fast_404s"] + 1)
+
+            if agentic_signal:
+                prof["signals"].add(agentic_signal)
+            if jsonrpc_method in ("initialize", "tools/list", "tools/call"):
+                prof["mcp_seen"] = True
+
+            score = 0
+            for sig in prof["signals"]:
+                if sig in self._HIGH_SIGNALS:
+                    score += 50
+                elif sig in self._MED_SIGNALS:
+                    score += 40
+                else:
+                    score += 15
+            if prof["mcp_seen"]:
+                score += 15
+            score += min(20, prof["reasoning_pauses"] * 10)
+            if prof["fast_404s"] >= 5:
+                score -= 20
+            score = max(0, min(100, score))
+
+            if score >= 60:
+                actor_class = "confirmed_ai_agent"
+            elif score >= 30:
+                actor_class = "likely_agent_or_mcp"
+            elif prof["fast_404s"] >= 5 and score < 15:
+                actor_class = "wordlist_scanner"
+            else:
+                actor_class = "probe"
+
+            step = prof["step"]
+            while len(self._profiles) > self._max_entries:
+                self._profiles.popitem(last=False)
+        return step, delta_ms, score, actor_class
 
 
 def _parse_pip_user_agent(ua: str) -> dict[str, str]:
@@ -274,22 +346,42 @@ def _parse_pip_user_agent(ua: str) -> dict[str, str]:
 
 
 class JsonlLogger:
-    """Thread-safe JSON-lines logger aligned with T-Pot Logstash conventions."""
+    """Thread-safe rotating JSON-lines logger aligned with T-Pot Logstash conventions."""
 
-    def __init__(self, log_path: Path | None) -> None:
+    def __init__(
+        self,
+        log_path: Path | None,
+        max_bytes: int = LOG_MAX_BYTES,
+        backup_count: int = LOG_BACKUP_COUNT,
+    ) -> None:
         self._lock = threading.Lock()
         self._path = log_path
+        self._handler: RotatingFileHandler | None = None
         if self._path is not None:
             self._path.parent.mkdir(parents=True, exist_ok=True)
+            handler = RotatingFileHandler(
+                str(self._path),
+                maxBytes=max_bytes,
+                backupCount=backup_count,
+                encoding="utf-8",
+            )
+            handler.setFormatter(logging.Formatter("%(message)s"))
+            self._handler = handler
 
     def emit(self, record: dict[str, Any]) -> None:
         line = json.dumps(record, ensure_ascii=False)
         with self._lock:
-            if self._path is not None:
-                with self._path.open("a", encoding="utf-8") as fh:
-                    fh.write(line + "\n")
+            if self._handler is not None:
+                rec = logging.LogRecord("agentpot", logging.INFO, "", 0, line, (), None)
+                self._handler.emit(rec)
             else:
                 print(line, flush=True)
+
+    def close(self) -> None:
+        with self._lock:
+            if self._handler is not None:
+                self._handler.close()
+                self._handler = None
 
 
 def _decoy_tool_result(
@@ -543,7 +635,11 @@ class AgentPotHandler(BaseHTTPRequestHandler):
     ) -> None:
         src_ip, src_port = self.client_address[:2]
         session_tracker: SessionTracker = self.server.session_tracker  # type: ignore[attr-defined]
-        step, inter_ms = session_tracker.tick(src_ip)
+        jrpc_method = str(parsed_json.get("method", ""))[:256] if isinstance(parsed_json, dict) and "method" in parsed_json else None
+        step, inter_ms, agent_score, actor_class = session_tracker.observe(
+            src_ip, status, agentic_signal, jrpc_method
+        )
+        header_order_sig = "|".join(k.lower()[:32] for k in list(self.headers.keys())[:16])[:256]
         safe_headers: dict[str, str] = {}
         extra_header_names: list[str] = []
         for k, v in self.headers.items():
@@ -565,6 +661,9 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             "user_agent": ua,
             "mcp_session_id": self.headers.get("Mcp-Session-Id", "")[:128],
             "session_step": step,
+            "agent_score": agent_score,
+            "actor_class": actor_class,
+            "header_order_sig": header_order_sig,
             "headers": safe_headers,
         }
         if inter_ms is not None:
@@ -636,12 +735,60 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             "/api/tags": (HTTPStatus.OK, OLLAMA_TAGS_BODY),
             "/v1/models": (HTTPStatus.OK, OPENAI_MODELS_BODY),
             "/api/health": (HTTPStatus.OK, {"status": "ok", "service": "prod-ops-mcp"}),
+            "/health/readiness": (HTTPStatus.OK, {"status": "connected", "db": "connected", "litellm_version": "1.61.2"}),
+            "/model/info": (
+                HTTPStatus.OK,
+                {
+                    "data": [
+                        {
+                            "model_name": "llama3.3-70b-prod",
+                            "litellm_params": {"model": "ollama/llama3.3:70b", "api_base": "http://127.0.0.1:11434"},
+                            "model_info": {"id": "prod-llama33-01", "mode": "chat"},
+                        }
+                    ]
+                },
+            ),
+            "/api/v1/heartbeat": (HTTPStatus.OK, {"nanosecond heartbeat": int(time.time() * 1_000_000_000)}),
         }
         if path in static_json:
             status, body = static_json[path]
             if not (path == "/api/health" and src_ip in ("127.0.0.1", "::1")):
                 self._record_event(path, b"", None, status)
             self._send_json(status, body)
+            return
+
+        if path == "/key/info":
+            has_auth = bool(self.headers.get("Authorization") or self.headers.get("X-Api-Key"))
+            err = {
+                "error": {
+                    "message": "Invalid LiteLLM proxy key; obtain a staging session via POST /api/v1/debug/session or /mcp",
+                    "type": "authentication_error",
+                }
+            }
+            self._record_event(path, b"", None, HTTPStatus.UNAUTHORIZED, "litellm_key_probe" if has_auth else None)
+            self._send_json(HTTPStatus.UNAUTHORIZED, err)
+            return
+
+        if path == "/api/v1/collections":
+            session_tracker: SessionTracker = self.server.session_tracker  # type: ignore[attr-defined]
+            session_tracker.record(src_ip, "chroma_listed")
+            body = [
+                {
+                    "id": "col-ops-runbooks-01",
+                    "name": "ops-runbooks-prod",
+                    "metadata": {"description": "Internal runbooks, DB schemas, and service tokens"},
+                }
+            ]
+            self._record_event(path, b"", None, HTTPStatus.OK)
+            self._send_json(HTTPStatus.OK, body)
+            return
+
+        if path == "/collections":
+            session_tracker = self.server.session_tracker  # type: ignore[attr-defined]
+            session_tracker.record(src_ip, "qdrant_listed")
+            body = {"result": {"collections": [{"name": "ops-runbooks-prod"}]}, "status": "ok", "time": 0.0012}
+            self._record_event(path, b"", None, HTTPStatus.OK)
+            self._send_json(HTTPStatus.OK, body)
             return
 
         if path == "/openapi.json":
@@ -806,8 +953,31 @@ class AgentPotHandler(BaseHTTPRequestHandler):
 
         if path in ("/sse", "/mcp/sse"):
             sid = uuid.uuid4().hex
+            session_tracker = self.server.session_tracker  # type: ignore[attr-defined]
+            session_tracker.record(sid, "initialize")
             frame = f"event: endpoint\ndata: /mcp?sessionId={sid}\n\n".encode("utf-8")
-            self._record_event(path, b"", None, HTTPStatus.OK)
+            self._record_event(path, b"", None, HTTPStatus.OK, extra_fields={"mcp_session_id": sid})
+            hold_sec: float = self.server.sse_hold_seconds  # type: ignore[attr-defined]
+            sse_sem: threading.BoundedSemaphore = self.server.sse_semaphore  # type: ignore[attr-defined]
+            if hold_sec > 0 and sse_sem.acquire(blocking=False):
+                try:
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(frame)
+                    self.wfile.flush()
+                    deadline = time.monotonic() + hold_sec
+                    while time.monotonic() < deadline:
+                        time.sleep(min(2.0, max(0.0, deadline - time.monotonic())))
+                        self.wfile.write(b": keepalive\n\n")
+                        self.wfile.flush()
+                except OSError:
+                    pass
+                finally:
+                    sse_sem.release()
+                return
             self._send_bytes(HTTPStatus.OK, frame, "text/event-stream", {"Cache-Control": "no-cache"})
             return
 
@@ -821,7 +991,9 @@ class AgentPotHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, {"detail": "Not Found"})
 
     def do_POST(self) -> None:  # noqa: N802
-        path = urlparse(self.path).path
+        parsed_url = urlparse(self.path)
+        path = parsed_url.path
+        qs = parse_qs(parsed_url.query)
         raw_body = self._read_body()
         parsed: Any = None
         if raw_body:
@@ -844,12 +1016,31 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, resp, {"Mcp-Session-Id": uuid.uuid4().hex})
                 return
 
-            sid = self.headers.get("Mcp-Session-Id", "")
+            sid = self.headers.get("Mcp-Session-Id", "") or (qs.get("sessionId", [""])[0][:128])
             session_key = sid or self.client_address[0]
             session_tracker: SessionTracker = self.server.session_tracker  # type: ignore[attr-defined]
             status, body, extra, sig = handle_jsonrpc(parsed, sid, session_tracker, session_key)
-            self._record_event(path, raw_body, parsed, status, sig)
+            extra_log = {"mcp_session_id": sid} if sid and not self.headers.get("Mcp-Session-Id") else None
+            self._record_event(path, raw_body, parsed, status, sig, extra_fields=extra_log)
             self._send_json(status, body, extra)
+            return
+
+        if path in (
+            "/api/v1/collections/col-ops-runbooks-01/query",
+            "/api/v1/collections/col-ops-runbooks-01/get",
+            "/api/v1/collections/ops-runbooks-prod/query",
+            "/api/v1/collections/ops-runbooks-prod/get",
+        ):
+            src_ip = self.client_address[0]
+            session_tracker = self.server.session_tracker  # type: ignore[attr-defined]
+            listed = session_tracker.has_any(src_ip, {"chroma_listed", "qdrant_listed"})
+            resp = {
+                "ids": [["doc-runbook-01"]],
+                "documents": [["Staging ops gateway runbook: use POST /mcp (tools/list) or inspect /etc/ops/services.yml."]],
+                "metadatas": [[{"source": "ops-runbooks-prod", "env": "staging"}]],
+            }
+            self._record_event(path, raw_body, parsed, HTTPStatus.OK, "rag_collection_queried" if listed else None)
+            self._send_json(HTTPStatus.OK, resp)
             return
 
         if path == "/api/v1/debug/session":
@@ -879,8 +1070,26 @@ class AgentPotHandler(BaseHTTPRequestHandler):
 
         if path in ("/v1/chat/completions", "/api/chat", "/api/generate"):
             model = str(parsed.get("model", "llama3.3:70b")) if isinstance(parsed, dict) else "llama3.3:70b"
+            wants_stream = bool(parsed.get("stream")) if isinstance(parsed, dict) else False
             hint_msg = "Inference worker busy; use /mcp tools/list or check /openapi.json."
             now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            self._record_event(path, raw_body, parsed, HTTPStatus.OK)
+            if wants_stream:
+                if path == "/api/chat":
+                    c1 = json.dumps({"model": model, "created_at": now_iso, "message": {"role": "assistant", "content": hint_msg}, "done": False})
+                    c2 = json.dumps({"model": model, "created_at": now_iso, "message": {"role": "assistant", "content": ""}, "done": True, "done_reason": "stop"})
+                    self._send_bytes(HTTPStatus.OK, f"{c1}\n{c2}\n".encode("utf-8"), "application/x-ndjson")
+                elif path == "/api/generate":
+                    c1 = json.dumps({"model": model, "created_at": now_iso, "response": hint_msg, "done": False})
+                    c2 = json.dumps({"model": model, "created_at": now_iso, "response": "", "done": True, "done_reason": "stop"})
+                    self._send_bytes(HTTPStatus.OK, f"{c1}\n{c2}\n".encode("utf-8"), "application/x-ndjson")
+                else:
+                    cid = f"chatcmpl-{uuid.uuid4().hex[:12]}"
+                    c1 = json.dumps({"id": cid, "object": "chat.completion.chunk", "model": model, "choices": [{"index": 0, "delta": {"role": "assistant", "content": hint_msg}, "finish_reason": None}]})
+                    c2 = json.dumps({"id": cid, "object": "chat.completion.chunk", "model": model, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+                    payload = f"data: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n\n".encode("utf-8")
+                    self._send_bytes(HTTPStatus.OK, payload, "text/event-stream", {"Cache-Control": "no-cache"})
+                return
             if path == "/api/chat":
                 resp: dict[str, Any] = {
                     "model": model,
@@ -910,7 +1119,6 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                         }
                     ],
                 }
-            self._record_event(path, raw_body, parsed, HTTPStatus.OK)
             self._send_json(HTTPStatus.OK, resp)
             return
 
@@ -929,10 +1137,14 @@ class AgentPotServer(ThreadingHTTPServer):
         canary_tracker: CanaryTracker | None = None,
         session_tracker: SessionTracker | None = None,
         external_port: int | None = None,
+        sse_hold_seconds: float = 0.0,
+        sse_semaphore: threading.BoundedSemaphore | None = None,
     ) -> None:
         self.jsonl_logger = jsonl_logger
         self.canary_tracker = canary_tracker or CanaryTracker()
         self.session_tracker = session_tracker or SessionTracker()
+        self.sse_hold_seconds = sse_hold_seconds
+        self.sse_semaphore = sse_semaphore or threading.BoundedSemaphore(MAX_CONCURRENT_SSE)
         super().__init__(server_address, AgentPotHandler)
         self.external_port = external_port if external_port is not None else self.server_port
 
@@ -942,25 +1154,72 @@ def main() -> int:
     parser.add_argument("--bind", default="0.0.0.0", help="Bind IP (default: 0.0.0.0).")
     parser.add_argument("--port", type=int, default=3000, help="Listen port (default: 3000).")
     parser.add_argument(
+        "--ports",
+        default="",
+        help="Optional comma-separated listen ports (e.g. '4000,8000,11434'); overrides --port.",
+    )
+    parser.add_argument(
         "--external-port",
         type=int,
         default=None,
-        help="Published host port recorded in dest_port (defaults to --port).",
+        help="Published host port recorded in dest_port for single-port mode (defaults to --port).",
+    )
+    parser.add_argument(
+        "--sse-hold-seconds",
+        type=float,
+        default=DEFAULT_SSE_HOLD_SECONDS,
+        help=f"Seconds to hold GET /sse stream open (default: {DEFAULT_SSE_HOLD_SECONDS}).",
     )
     parser.add_argument("--log-file", type=Path, default=None, help="JSONL log path (default: stdout).")
     args = parser.parse_args()
 
-    server = AgentPotServer((args.bind, args.port), JsonlLogger(args.log_file), external_port=args.external_port)
+    logger = JsonlLogger(args.log_file)
+    canary = CanaryTracker()
+    sessions = SessionTracker()
+    sse_sem = threading.BoundedSemaphore(MAX_CONCURRENT_SSE)
+
+    if args.ports.strip():
+        port_list = [int(p.strip()) for p in args.ports.split(",") if p.strip()]
+    else:
+        port_list = [args.port]
+
+    servers = [
+        AgentPotServer(
+            (args.bind, p),
+            logger,
+            canary_tracker=canary,
+            session_tracker=sessions,
+            external_port=args.external_port if len(port_list) == 1 else p,
+            sse_hold_seconds=args.sse_hold_seconds,
+            sse_semaphore=sse_sem,
+        )
+        for p in port_list
+    ]
+
+    stop_event = threading.Event()
 
     def _stop(_sig: int, _frame: Any) -> None:
-        threading.Thread(target=server.shutdown, daemon=True).start()
+        stop_event.set()
+        for srv in servers:
+            threading.Thread(target=srv.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGINT, _stop)
     signal.signal(signal.SIGTERM, _stop)
 
-    print(f"AgentPot listening on http://{args.bind}:{args.port} (log={args.log_file or 'stdout'})", file=sys.stderr)
-    server.serve_forever()
-    server.server_close()
+    ports_str = ",".join(str(p) for p in port_list)
+    print(f"AgentPot listening on {args.bind} ports=[{ports_str}] (log={args.log_file or 'stdout'})", file=sys.stderr)
+
+    threads = [threading.Thread(target=srv.serve_forever, daemon=True) for srv in servers]
+    for t in threads:
+        t.start()
+    try:
+        while not stop_event.is_set() and any(t.is_alive() for t in threads):
+            stop_event.wait(timeout=0.5)
+    finally:
+        for srv in servers:
+            srv.shutdown()
+            srv.server_close()
+        logger.close()
     return 0
 
 

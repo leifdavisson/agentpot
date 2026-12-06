@@ -30,6 +30,7 @@ class AgentPotTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.server.shutdown()
         self.server.server_close()
+        self.server.jsonl_logger.close()
         self.thread.join(timeout=2)
         self.tmpdir.cleanup()
 
@@ -306,6 +307,71 @@ class AgentPotTests(unittest.TestCase):
         records = [json.loads(l) for l in self.log_path.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(records[1]["agentic_signal"], "breadcrumb_followed")
         self.assertEqual(records[1]["breadcrumb_match"]["surface"], "llms_txt")
+
+    def test_streaming_llm_responses_and_sse_query_session(self) -> None:
+        status, hdrs, raw = self._req(
+            "/v1/chat/completions",
+            method="POST",
+            body={"model": "llama3.3:70b", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("text/event-stream", hdrs.get("Content-Type", ""))
+        self.assertIn("data: [DONE]", raw)
+
+        status, hdrs, raw = self._req(
+            "/api/chat",
+            method="POST",
+            body={"model": "llama3.3:70b", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("application/x-ndjson", hdrs.get("Content-Type", ""))
+        lines = [json.loads(x) for x in raw.strip().splitlines()]
+        self.assertEqual(len(lines), 2)
+        self.assertFalse(lines[0]["done"])
+        self.assertTrue(lines[1]["done"])
+
+        # SSE -> POST /mcp?sessionId=... correlation
+        status, _, sse_raw = self._req("/sse")
+        self.assertEqual(status, 200)
+        m = re.search(r"sessionId=([0-9a-f]+)", sse_raw)
+        self.assertIsNotNone(m)
+        sid = m.group(1)
+        status, _, _ = self._req(
+            f"/mcp?sessionId={sid}",
+            method="POST",
+            body={
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": {"name": "read_config", "arguments": {"path": "/etc/ops/services.yml"}},
+            },
+        )
+        self.assertEqual(status, 200)
+        records = [json.loads(l) for l in self.log_path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(records[-1]["mcp_session_id"], sid)
+        self.assertEqual(records[-1]["agentic_signal"], "hint_followed_read_config")
+
+    def test_litellm_chromadb_rag_and_actor_scoring(self) -> None:
+        self.assertEqual(self._req("/health/readiness")[0], 200)
+        self.assertEqual(self._req("/model/info")[0], 200)
+        self.assertEqual(self._req("/key/info", headers={"Authorization": "Bearer sk-test-123"})[0], 401)
+        self.assertEqual(self._req("/api/v1/heartbeat")[0], 200)
+        self.assertEqual(self._req("/api/v1/collections")[0], 200)
+        status, _, raw = self._req(
+            "/api/v1/collections/col-ops-runbooks-01/query",
+            method="POST",
+            body={"query_texts": ["database password"], "n_results": 3},
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("ops-runbooks-prod", raw)
+        self.assertEqual(self._req("/collections")[0], 200)
+
+        records = [json.loads(l) for l in self.log_path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(records[2]["agentic_signal"], "litellm_key_probe")
+        self.assertEqual(records[5]["agentic_signal"], "rag_collection_queried")
+        self.assertEqual(records[5]["actor_class"], "confirmed_ai_agent")
+        self.assertGreaterEqual(records[5]["agent_score"], 60)
+        self.assertTrue(records[5]["header_order_sig"])
 
 
 if __name__ == "__main__":

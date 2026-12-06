@@ -20,16 +20,16 @@ services:
     networks:
       - agentpot_local
     ports:
-      - "11434:3000"
+      - "4000:4000"
+      - "8000:8000"
+      - "11434:11434"
     volumes:
       - ${TPOT_DATA_PATH:-/data}/agentpot/log:/var/log/agentpot
     command:
       - "--bind"
       - "0.0.0.0"
-      - "--port"
-      - "3000"
-      - "--external-port"
-      - "11434"
+      - "--ports"
+      - "4000,8000,11434"
       - "--log-file"
       - "/var/log/agentpot/agentpot.json"
 

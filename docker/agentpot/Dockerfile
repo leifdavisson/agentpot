@@ -13,10 +13,10 @@ COPY dist/agentpot.py /opt/agentpot/agentpot.py
 
 USER agentpot:agentpot
 WORKDIR /opt/agentpot
-EXPOSE 3000 11434
+EXPOSE 3000 4000 8000 11434
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-    CMD ["python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/api/health', timeout=3)"]
+    CMD ["python3", "-c", "import urllib.request, sys; ok=False\nfor p in (11434, 3000, 8000, 4000):\n  try:\n    urllib.request.urlopen(f'http://127.0.0.1:{p}/api/health', timeout=2)\n    ok=True; break\n  except Exception: pass\nsys.exit(0 if ok else 1)"]
 
 ENTRYPOINT ["python3", "/opt/agentpot/agentpot.py"]
-CMD ["--bind", "0.0.0.0", "--port", "3000", "--log-file", "/var/log/agentpot/agentpot.json"]
+CMD ["--bind", "0.0.0.0", "--ports", "4000,8000,11434", "--log-file", "/var/log/agentpot/agentpot.json"]

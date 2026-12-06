@@ -317,18 +317,20 @@ def build_agentpot_dashboard() -> dict:
             {"x": 0, "y": 35, "w": 24, "h": 15},
             [
                 ("Source IP", "src_ip.keyword", 25),
+                ("Actor Class", "actor_class.keyword", 1),
                 ("ASN", "geoip.as_org.keyword", 1),
-                ("User-Agent", "user_agent.keyword", 2),
+                ("User-Agent", "user_agent.keyword", 1),
             ],
             [("Events", "count", "___records___")],
         ),
         datatable_panel(
             "p-ag-paths-table",
-            "Targeted Paths & HTTP Methods",
+            "Targeted Paths, Ports & Header-Order Signatures",
             {"x": 24, "y": 35, "w": 24, "h": 15},
             [
                 ("Path", "path.keyword", 25),
                 ("HTTP Method", "method.keyword", 2),
+                ("Header Order Sig", "header_order_sig.keyword", 1),
             ],
             [
                 ("Events", "count", "___records___"),
