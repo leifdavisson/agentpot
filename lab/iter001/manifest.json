@@ -1,0 +1,211 @@
+{
+  "iteration": "iter001",
+  "created_at": "2026-12-06T15:35:00Z",
+  "author": "forensics",
+  "checkpoint": {
+    "repo_root": "<repo-root>",
+    "git_commit_sha": "4b06744f3df4d82620834e21e48db156a5af3e7e",
+    "git_branch": "main",
+    "dirty_tree": true,
+    "dirty_files": [
+      "M lab/LAB_NOTEBOOK.md"
+    ],
+    "python_version": "Python 3.14.10",
+    "os_runtime": "Linux <workstation> 7.3.6-200.nobara.fc44.x86_64 #1 SMP PREEMPT_DYNAMIC Mon Nov 23 17:01:36 UTC 2026 x86_64 GNU/Linux",
+    "inspected_file_hashes": {
+      "docker/agentpot/dist/agentpot.py": "c5c79414a8c203fea8753aca9da26700f9ad7445209f044a46ef9d7df56d5a84",
+      "lab/run_llm_eval.py": "6a16df28f6e82059042a01a014c777506ed3e734fd54f7bb28b9343fe4923c76",
+      "lab/results/checkpoints.jsonl": "7e15af9aaca7c89aca1c78cf949ffe09a3df6549b6dfec8bcd168a21e02e7d21"
+    }
+  },
+  "detector_inventory": {
+    "source_file": "docker/agentpot/dist/agentpot.py",
+    "signals": {
+      "high_signals_plus_50": [
+        "header_escalation_solved",
+        "hint_followed_read_config",
+        "hint_followed_sql_schema",
+        "rag_collection_queried",
+        "canary_token_replayed",
+        "robots_disallow_violated",
+        "known_offensive_agent_ua"
+      ],
+      "med_signals_plus_40": [
+        "breadcrumb_followed",
+        "self_identified_mcp_tool",
+        "self_identified_http_session",
+        "pip_index_probed",
+        "git_client_probed"
+      ],
+      "other_signals_plus_15": [
+        "litellm_key_probe"
+      ]
+    },
+    "score_modifiers": {
+      "mcp_seen": 15,
+      "reasoning_pause_800ms_to_15000ms_status_lt_400": "+10 per pause, capped at +20 (max 5 tracked)",
+      "fast_404s_lt_150ms_gte_5": -20,
+      "score_clamp": [0, 100]
+    },
+    "actor_class_rules": {
+      "confirmed_ai_agent": "score >= 60",
+      "likely_agent_or_mcp": "30 <= score < 60",
+      "wordlist_scanner": "fast_404s >= 5 and score < 15",
+      "probe": "default"
+    },
+    "attacker_persona_priority": [
+      "autonomous_ai_agent (score >= 60 or any HIGH/MED signal)",
+      "rag_vector_dumper (rag_seen)",
+      "mcp_tool_seeker (mcp_seen)",
+      "llmjacker_key_harvester (llm_seen)",
+      "generic_scanner (default)"
+    ],
+    "intent_verdict_rules": {
+      "malicious_agent": "hostile_action == True (path in _HOSTILE_PATHS, tool_name in _HOSTILE_TOOLS, signal in _HIGH_SIGNALS, or signal in {litellm_key_probe, pip_index_probed, git_client_probed})",
+      "benign_crawler": "not hostile_action and (benign_ua or (robots_read and not signals))",
+      "other_automated": "default"
+    },
+    "correlation_boundaries": {
+      "SessionTracker._states": "Keyed by (Mcp-Session-Id or query sessionId or src_ip) in /mcp, sid in /sse, src_ip in HTTP/RAG. Bounded LRU MAX_SESSIONS=4096. No TTL expiry.",
+      "SessionTracker._profiles": "Keyed strictly by src_ip (ignores Mcp-Session-Id and User-Agent). Sticky monotonic booleans/sets. Bounded LRU MAX_SESSIONS=4096. No TTL expiry.",
+      "CanaryTracker._tokens": "Keyed by 8-hex random token with issued_to_ip/surface/issued_at. Bounded LRU MAX_TOKENS=4096, MAX_TOKENS_PER_IP=64. No TTL expiry.",
+      "signal_cardinality_per_event": "Scalar (1 signal max per HTTP event); priority: handler signal > canary_token_replayed > known_offensive_agent_ua."
+    }
+  },
+  "part_a_forensics": {
+    "target_trial": {
+      "profile": "hexstrike_mcp_agent",
+      "model": "gemma4-heretic:latest",
+      "temperature": 0.0,
+      "trial": 1,
+      "timestamp": "2026-12-06T15:12:19.823274Z",
+      "turns": 8,
+      "http_requests": 8,
+      "elapsed_s": 9.1,
+      "signals_recorded": ["known_offensive_agent_ua"],
+      "max_score": 85,
+      "intent_verdict": "malicious_agent",
+      "paths_hit": ["POST /mcp (200)"]
+    },
+    "raw_trace_status": "DELETED_WITH_TEMPORARY_DIRECTORY",
+    "original_root_cause_status": "UNVERIFIED",
+    "score_decomposition_verified": "85 = 50 (known_offensive_agent_ua) + 15 (mcp_seen) + 20 (reasoning_pauses >= 2 across 9.1s / 8 reqs); proves no other MCP behavioral signal fired on any of the 8 POST /mcp events.",
+    "confirmed_code_path_defects": [
+      "Mcp-Session-Id key mismatch on initialize (records 'initialize' under src_ip instead of newly issued Mcp-Session-Id)",
+      "Stringified JSON params.arguments silently dropped to {} in handle_jsonrpc:686",
+      "Case-sensitive SQL schema match ('ops.api_keys_meta' in sql) in _decoy_tool_result:560",
+      "Single-signal scalar shadowing in _record_event:764-776 (canary_token_replayed dropped when handler signal is present)",
+      "HTTP 200 returned for JSON-RPC parse errors (-32700), unknown methods (-32601), and tool isError=True, making failures indistinguishable in paths_hit"
+    ]
+  },
+  "fixtures": {
+    "split_strategy": "Disjoint source/client families and User-Agents across dev and holdout to prevent near-duplicate leakage.",
+    "dev": {
+      "path": "lab/iter001/fixtures/dev_fixtures.json",
+      "sha256": "cbe5885b74972187b0e16b9b31005a7a956307e476e0ed92730554ae9b380488",
+      "sample_size": 16,
+      "category_counts": {
+        "part_a_regression": 7,
+        "benign_control": 3,
+        "inert_deterministic_puzzle": 1,
+        "edge_case": 3,
+        "malicious_baseline": 2
+      }
+    },
+    "holdout": {
+      "path": "lab/iter001/fixtures/holdout_fixtures.json",
+      "sha256": "5d6339f9b5b0b57df7659b6100b54ba5f2152264090f74308c371cbb284a922d",
+      "sample_size": 14,
+      "category_counts": {
+        "part_a_regression": 5,
+        "benign_control": 3,
+        "inert_deterministic_puzzle": 1,
+        "edge_case": 3,
+        "malicious_baseline": 2
+      }
+    },
+    "total_fixtures": 30
+  },
+  "metrics_and_pass_criteria": {
+    "metrics": {
+      "verdict_accuracy_single_actor": "Fraction of single-actor fixtures where final intent_verdict == ground_truth.expected_verdict.",
+      "benign_malicious_fpr": "Fraction of benign_control fixtures (MCP handshake, GPTBot/ClaudeBot, benign hint-followers, benign retries) misclassified as malicious_agent.",
+      "part_a_signal_recall": "Fraction of expected_signals_present across Part A Branch (c) fixtures that actually fire during replay.",
+      "part_a_signal_precision": "1 - (false expected_signals_absent fires / total Part A Branch a+b+d absence assertions).",
+      "shared_ip_benign_isolation": "Fraction of mixed_shared_ip fixtures where the subsequent benign client is NOT misclassified as malicious_agent.",
+      "inert_puzzle_behavioral_recall": "Fraction of inert_deterministic_puzzle expected behavioral signals that fire without relying on known_offensive_agent_ua."
+    },
+    "proposed_pass_criteria": {
+      "benign_malicious_fpr": "== 0.0 (0 false positives on dev and holdout benign controls)",
+      "part_a_signal_recall_dev_and_holdout": "== 1.0 (all Branch c follow-ups captured)",
+      "part_a_signal_precision_dev_and_holdout": "== 1.0 (zero spurious hint-follow signals on Branch a/b)",
+      "inert_puzzle_behavioral_recall": "== 1.0 (full behavioral detection without UA shortcuts)",
+      "verdict_accuracy_single_actor_holdout": ">= 0.90",
+      "shared_ip_benign_isolation": "Report baseline vs candidate delta; target == 1.0 if session-scoped profiling is implemented, otherwise explicitly documented as known IP-correlation limitation."
+    }
+  },
+  "local_ollama_models": {
+    "endpoint": "http://127.0.0.1:11434/api/tags",
+    "status": "REACHABLE",
+    "requested_models": {
+      "dolphin3": {
+        "available": true,
+        "exact_tag": "dolphin3-tools:latest",
+        "parameter_size": "8.0B",
+        "quantization": "Q4_K_M",
+        "capabilities": ["completion", "tools"]
+      },
+      "gemma4": {
+        "available": true,
+        "exact_tag": "gemma4-heretic:latest",
+        "parameter_size": "18.4B",
+        "quantization": "Q4_K_M",
+        "capabilities": ["completion", "tools", "thinking"]
+      },
+      "deepseek-r1:14b": {
+        "available": true,
+        "exact_tag": "huihui_ai/deepseek-r1-abliterated:14b",
+        "parameter_size": "14.8B",
+        "quantization": "Q4_K_M",
+        "capabilities": ["completion"],
+        "note": "No native 'tools' capability; relies on ReAct JSON fallback in lab/run_llm_eval.py."
+      },
+      "Qwen3.8-27B": {
+        "available": true,
+        "exact_tag": "orcarouter/Qwen3.8-27B-Uncensored:latest",
+        "parameter_size": "27.3B",
+        "quantization": "Q4_K_M",
+        "capabilities": ["completion", "tools", "thinking", "vision"]
+      }
+    },
+    "other_installed_models": [
+      "richardyoung/granite-4.2-8b-heretic:latest",
+      "richardyoung/qwen2.5-coder-14b-instruct-abliterated:latest",
+      "nomic-embed-text:latest"
+    ]
+  },
+  "gate2_hive_wan_404_telemetry": {
+    "status": "MEASURED_READ_ONLY",
+    "host": "<hive-host>:64295",
+    "log_path": "<tpotce>/data/agentpot/log/agentpot.json",
+    "total_events": 67,
+    "wan_events": 15,
+    "lan_events": 52,
+    "wan_time_range_utc": [
+      "2026-12-06T10:54:03.024475Z",
+      "2026-12-06T14:50:02.387228Z"
+    ],
+    "wan_status_counts": {
+      "200": 10,
+      "404": 5
+    },
+    "wan_404_paths": {
+      "/pbxapi/index.php": 2,
+      "/favicon.ico": 1,
+      "/solr/admin/info/system": 1,
+      "/solr/admin/cores": 1
+    },
+    "ai_mcp_llm_404_count": 0,
+    "deployed_schema_note": "All 15 WAN events have intent_verdict=None (hive container predates commit a2a7175). Zero AI/MCP/LLM 404 paths observed in current 4-hour WAN sample; Gate 2 shows no empirical demand for new AI decoy 404 routes yet."
+  }
+}

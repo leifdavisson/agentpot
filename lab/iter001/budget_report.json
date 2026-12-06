@@ -1,0 +1,170 @@
+{
+  "generated_at": "2026-12-06T15:38:22.092643Z",
+  "agentpot_py_sha256": "c5c79414a8c203fea8753aca9da26700f9ad7445209f044a46ef9d7df56d5a84",
+  "runtime": {
+    "python_version": "3.14.10",
+    "platform": "Linux-7.3.6-200.nobara.fc44.x86_64-x86_64-with-glibc2.43"
+  },
+  "latency_target_declaration": {
+    "target_metric": "p95_normal_request_latency_ms",
+    "target_threshold_ms": 5.0,
+    "workload_definition": "200 normal HTTP/JSON-RPC requests across representative AgentPot decoy endpoints over 127.0.0.1 with concurrency=8 (plus 200 sequential requests at concurrency=1 for reference) against unchanged baseline AgentPotServer with file-backed JsonlLogger.",
+    "declared_before_benchmark": true
+  },
+  "static_audit": {
+    "imported_stdlib_modules": [
+      "__future__",
+      "argparse",
+      "collections",
+      "datetime",
+      "http",
+      "json",
+      "logging",
+      "os",
+      "pathlib",
+      "re",
+      "secrets",
+      "signal",
+      "sys",
+      "threading",
+      "time",
+      "typing",
+      "urllib",
+      "uuid"
+    ],
+    "external_pip_dependencies": [],
+    "external_pip_dependency_count": 0,
+    "defender_llm_inference_count": 0,
+    "outbound_network_call_sites_in_ast": [
+      {
+        "call": "urlopen",
+        "lineno": 1368
+      }
+    ],
+    "outbound_network_note": "Only urllib.request.urlopen exists in main() strictly under `if args.healthcheck:` targeting http://127.0.0.1:<port>/api/health. Zero outbound calls exist in AgentPotHandler or decoy functions."
+  },
+  "image_size": {
+    "status": "NOT MEASURED",
+    "docker_available": true,
+    "docker_version": "Docker version 29.10.1, build c48360f",
+    "dockerfile_base": "alpine:3.21 + apk add python3 + agentpot.py",
+    "agentpot_py_bytes": 60509,
+    "reason": "No locally built agentpot Docker image (or cached alpine:3.21 base) exists on this host, and offline lab policy forbids external registry pulls."
+  },
+  "baseline_unit_tests": {
+    "command": "python3 -m unittest discover -s docker/agentpot/dist -v",
+    "returncode": 0,
+    "tests_run": 14,
+    "passed": true,
+    "elapsed_seconds": 7.102
+  },
+  "isolated_agentpot_rss": {
+    "measured": true,
+    "pid": 1288644,
+    "idle_rss_kib": 30308,
+    "idle_rss_mib": 29.6,
+    "loaded_rss_kib": 30372,
+    "loaded_rss_mib": 29.66,
+    "peak_vmhwm_kib": 30372,
+    "peak_vmhwm_mib": 29.66
+  },
+  "normal_load": {
+    "sequential_c1": {
+      "requests": 200,
+      "concurrency": 1,
+      "errors": 0,
+      "throughput_rps": 2930.52,
+      "p50_ms": 0.325,
+      "p95_ms": 0.427,
+      "p99_ms": 0.536,
+      "max_ms": 0.734,
+      "mean_ms": 0.335
+    },
+    "concurrent_c8": {
+      "requests": 200,
+      "concurrency": 8,
+      "errors": 0,
+      "throughput_rps": 187.34,
+      "p50_ms": 2.512,
+      "p95_ms": 3.298,
+      "p99_ms": 3.721,
+      "max_ms": 1057.092,
+      "mean_ms": 7.798
+    },
+    "target_met": true
+  },
+  "adverse_input_load": {
+    "oversized_body_1_5_mib": {
+      "requests": 5,
+      "payload_bytes": 1572913,
+      "max_body_bytes_cap": 1048576,
+      "statuses": [
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "server_healthy_after": true,
+      "p50_ms": 1.195,
+      "p95_ms": 1.674
+    },
+    "malformed_json": {
+      "requests": 20,
+      "server_5xx_errors": 0,
+      "p50_ms": 0.387,
+      "p95_ms": 0.457
+    },
+    "unique_500_ips_token_flood": {
+      "unique_source_ips": 500,
+      "errors": 0,
+      "p50_ms": 0.335,
+      "p95_ms": 0.434,
+      "p99_ms": 0.489,
+      "live_canary_entries": 564,
+      "live_session_profiles": 502
+    },
+    "rapid_404_burst": {
+      "requests": 200,
+      "http_404_count": 200,
+      "p50_ms": 0.325,
+      "p95_ms": 0.486,
+      "p99_ms": 0.698,
+      "fast_404s_counter_capped": 20
+    }
+  },
+  "state_boundedness": {
+    "max_tokens_cap": 4096,
+    "max_tokens_per_ip_cap": 64,
+    "max_sessions_cap": 4096,
+    "observed_per_ip_tokens_after_104_issues": 64,
+    "observed_total_tokens_after_4596_issues": 4096,
+    "observed_session_states_after_4596_ips": 4096,
+    "observed_session_profiles_after_4596_ips": 4096,
+    "boundedness_pass": true
+  },
+  "harness_process_memory": {
+    "proc_vmhwm_kib": 43984,
+    "proc_vmhwm_mib": 42.95,
+    "proc_vmrss_kib": 43984,
+    "proc_vmrss_mib": 42.95,
+    "rusage_ru_maxrss_kib": 659580,
+    "rusage_ru_maxrss_mib": 644.12,
+    "note": "Linux inherits parent ru_maxrss across exec(); use isolated_agentpot_rss (VmHWM/VmRSS of standalone agentpot.py subprocess) and proc_vmhwm_mib for accurate process memory."
+  },
+  "outbound_containment": {
+    "server_handler_outbound_connect_attempts": 0,
+    "attempted_destinations": [],
+    "zero_outbound_verified": true
+  },
+  "gate3_summary": {
+    "p95_normal_c8_ms": 3.298,
+    "latency_target_pass": true,
+    "state_boundedness_pass": true,
+    "zero_external_pip_deps_pass": true,
+    "zero_defender_llm_calls_pass": true,
+    "zero_outbound_connections_pass": true,
+    "unit_tests_pass": true,
+    "image_size_status": "NOT MEASURED"
+  }
+}

@@ -1,0 +1,158 @@
+{
+  "generated_at": "2026-12-06T17:09:13.010403Z",
+  "agentpot_py_sha256": "a2779af999842f070b76a3d386c6f688188e0e0fbbe0ae14506b865bf6df8be5",
+  "runtime": {
+    "python_version": "3.14.10",
+    "platform": "Linux-7.3.6-200.nobara.fc44.x86_64-x86_64-with-glibc2.43"
+  },
+  "latency_target_declaration": {
+    "target_metric": "p95_normal_request_latency_ms",
+    "target_threshold_ms": 5.0,
+    "rss_target_metric": "isolated_agentpot_peak_vmhwm_mib",
+    "rss_target_threshold_mib": 30.0,
+    "workload_definition": "200 normal HTTP/JSON-RPC requests across representative AgentPot decoy endpoints over 127.0.0.1 with concurrency=8 (plus 200 sequential requests at concurrency=1) against both Baseline (iter002_fixes=False) and Candidate (iter002_fixes=True) AgentPotServer with file-backed JsonlLogger.",
+    "declared_before_benchmark": true
+  },
+  "static_audit": {
+    "external_pip_dependencies": [],
+    "external_pip_dependency_count": 0,
+    "defender_llm_inference_count": 0
+  },
+  "unit_tests": {
+    "command": "python3 -m unittest discover -s docker/agentpot/dist -v",
+    "returncode": 0,
+    "tests_run": 21,
+    "passed": true,
+    "elapsed_seconds": 13.659
+  },
+  "docker_image_size_from_manifest": {
+    "status": "MEASURED_READ_ONLY",
+    "host": "<hive-host>:64295",
+    "image_name": "tpotce-agentpot",
+    "image_id": "sha256:9f86a0e8c01b82be6f986b988b00d899e53a95ce7e10a294db977cdac01d9783",
+    "size_bytes": 48451923,
+    "size_mib": 46.21,
+    "size_mb": 48.45,
+    "command": "ssh -o BatchMode=yes -o ConnectTimeout=5 -p 64295 <user>@<hive-host> 'docker image inspect tpotce-agentpot --format \"{{.Size}} {{.Id}}\"'"
+  },
+  "baseline": {
+    "iter002_fixes": false,
+    "isolated_agentpot_rss": {
+      "measured": true,
+      "iter002_fixes": false,
+      "idle_rss_mib": 29.75,
+      "loaded_rss_mib": 29.81,
+      "peak_vmhwm_mib": 29.81,
+      "under_30_mib_target": true
+    },
+    "normal_load": {
+      "sequential_c1": {
+        "requests": 200,
+        "errors": 0,
+        "p50_ms": 0.319,
+        "p95_ms": 0.401,
+        "p99_ms": 0.443
+      },
+      "concurrent_c8": {
+        "requests": 200,
+        "errors": 0,
+        "p50_ms": 2.538,
+        "p95_ms": 3.241,
+        "p99_ms": 3.637
+      },
+      "target_met": true
+    },
+    "adverse_input_load": {
+      "oversized_statuses": [
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "server_healthy_after_oversized": true,
+      "malformed_json_5xx": 0,
+      "unique_500_ips_errors": 0,
+      "rapid_404_count": 200
+    },
+    "state_boundedness": {
+      "per_ip_tokens": 64,
+      "total_tokens": 4096,
+      "total_states": 4096,
+      "total_profiles": 4096,
+      "boundedness_pass": true
+    },
+    "outbound_containment": {
+      "server_handler_outbound_connect_attempts": 0,
+      "zero_outbound_verified": true
+    }
+  },
+  "candidate": {
+    "iter002_fixes": true,
+    "isolated_agentpot_rss": {
+      "measured": true,
+      "iter002_fixes": true,
+      "idle_rss_mib": 29.76,
+      "loaded_rss_mib": 29.89,
+      "peak_vmhwm_mib": 29.89,
+      "under_30_mib_target": true
+    },
+    "normal_load": {
+      "sequential_c1": {
+        "requests": 200,
+        "errors": 0,
+        "p50_ms": 0.249,
+        "p95_ms": 0.292,
+        "p99_ms": 0.319
+      },
+      "concurrent_c8": {
+        "requests": 200,
+        "errors": 0,
+        "p50_ms": 2.153,
+        "p95_ms": 3.066,
+        "p99_ms": 3.885
+      },
+      "target_met": true
+    },
+    "adverse_input_load": {
+      "oversized_statuses": [
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "server_healthy_after_oversized": true,
+      "malformed_json_5xx": 0,
+      "unique_500_ips_errors": 0,
+      "rapid_404_count": 200
+    },
+    "state_boundedness": {
+      "per_ip_tokens": 64,
+      "total_tokens": 4096,
+      "total_states": 4096,
+      "total_profiles": 4096,
+      "boundedness_pass": true
+    },
+    "outbound_containment": {
+      "server_handler_outbound_connect_attempts": 0,
+      "zero_outbound_verified": true
+    }
+  },
+  "gate3_comparison_summary": {
+    "baseline_p95_c8_ms": 3.241,
+    "candidate_p95_c8_ms": 3.066,
+    "latency_delta_ms": -0.175,
+    "both_latency_pass": true,
+    "baseline_peak_vmhwm_mib": 29.81,
+    "candidate_peak_vmhwm_mib": 29.89,
+    "both_rss_under_30_mib": true,
+    "both_boundedness_pass": true,
+    "both_zero_outbound_pass": true,
+    "zero_external_pip_deps_pass": true,
+    "zero_defender_llm_calls_pass": true,
+    "unit_tests_pass": true,
+    "docker_image_size_status": "MEASURED_READ_ONLY",
+    "docker_image_size_mib": 46.21
+  }
+}

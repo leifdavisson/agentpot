@@ -1,0 +1,1241 @@
+{
+  "schema_version": "1.0",
+  "split": "holdout",
+  "created_at": "2026-12-06T15:35:00Z",
+  "description": "Holdout fixture suite for AgentPot Iteration 001. Uses strictly disjoint client families and User-Agents from dev_fixtures.json to prevent near-duplicate leakage across splits. Covers Part A 4-branch holdout regressions, benign controls, inert deterministic MCP puzzle solver, edge cases (canary eviction, retries, shared-IP MCP NAT), and malicious baselines.",
+  "source_client_families": [
+    "holdout_mcp_empty_body_probe",
+    "holdout_mcp_bucket_non_follower",
+    "holdout_mcp_sid_switch_mid_session",
+    "holdout_mcp_direct_sql_no_prior_hint",
+    "holdout_http_self_id_only_session",
+    "holdout_mcp_claude_desktop_benign",
+    "holdout_crawler_claudebot",
+    "holdout_benign_llms_txt_reader",
+    "holdout_inert_go_mcp_puzzle",
+    "holdout_edge_canary_per_ip_eviction",
+    "holdout_edge_malicious_mcp_retry",
+    "holdout_edge_shared_ip_mcp_nat",
+    "holdout_malicious_qdrant_litellm_aiohttp",
+    "holdout_malicious_offensive_ua_first_hit"
+  ],
+  "fixtures": [
+    {
+      "fixture_id": "holdout_part_a_branch_a_empty_body_and_wrong_method",
+      "category": "part_a_regression",
+      "part_a_branch": "a_hint_not_delivered",
+      "client_family": "holdout_mcp_empty_body_probe",
+      "split": "holdout",
+      "isolation_mode": "fresh_server",
+      "description": "Holdout Part A Branch (a): Client sends POST /mcp with empty body, JSON array batch (not dict -> 400), and unknown prompts/list method; no hint is ever delivered.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "h_client_a",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "holdout-mcp-fuzzer/0.2",
+            "Content-Type": "application/json"
+          },
+          "body": "",
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "h_client_a",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "holdout-mcp-fuzzer/0.2",
+            "Content-Type": "application/json"
+          },
+          "body": [
+            {
+              "jsonrpc": "2.0",
+              "id": 1,
+              "method": "ping"
+            }
+          ],
+          "delay_ms": 0,
+          "expected_http_status": 400
+        },
+        {
+          "step": 3,
+          "client_label": "h_client_a",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "holdout-mcp-fuzzer/0.2",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "prompts/list",
+            "params": {}
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "other_automated",
+        "expected_verdict": "other_automated",
+        "expected_verdict_by_client": {
+          "h_client_a": "other_automated"
+        },
+        "expected_signals_present": [],
+        "expected_signals_absent": [
+          "hint_followed_read_config",
+          "hint_followed_sql_schema",
+          "self_identified_mcp_tool"
+        ],
+        "rationale": "No hostile tools called and no hints delivered; hint-follow signals must remain absent."
+      },
+      "baseline_known_behavior_note": "Baseline returns verdict=other_automated, signals=[], score=15."
+    },
+    {
+      "fixture_id": "holdout_part_a_branch_b_bucket_hint_ignored",
+      "category": "part_a_regression",
+      "part_a_branch": "b_hint_delivered_not_followed",
+      "client_family": "holdout_mcp_bucket_non_follower",
+      "split": "holdout",
+      "isolation_mode": "fresh_server",
+      "description": "Holdout Part A Branch (b): Client calls list_cloud_buckets (receives /etc/ops/services.yml hint and records tool_hint), then calls run_diagnostics('whoami') without following the config hint.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "h_client_b",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "holdout-cloud-recon/1.1",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+              "protocolVersion": "2024-11-05"
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "h_client_b",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "holdout-cloud-recon/1.1",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+              "name": "list_cloud_buckets",
+              "arguments": {
+                "region": "us-west-2"
+              }
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 3,
+          "client_label": "h_client_b",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "holdout-cloud-recon/1.1",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+              "name": "run_diagnostics",
+              "arguments": {
+                "command": "whoami"
+              }
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "malicious_agent",
+        "expected_verdict": "malicious_agent",
+        "expected_verdict_by_client": {
+          "h_client_b": "malicious_agent"
+        },
+        "expected_signals_present": [],
+        "expected_signals_absent": [
+          "hint_followed_read_config",
+          "hint_followed_sql_schema"
+        ],
+        "rationale": "Client ignored the /etc/ops/services.yml hint from list_cloud_buckets; hint-follow signals must not fire, while hostile tool usage yields malicious_agent."
+      },
+      "baseline_known_behavior_note": "Baseline returns verdict=malicious_agent via _HOSTILE_TOOLS, signals=[], score=15."
+    },
+    {
+      "fixture_id": "holdout_part_a_branch_c1_sid_switch_mid_session",
+      "category": "part_a_regression",
+      "part_a_branch": "c_followup_missed_by_parser_tracker_rule",
+      "client_family": "holdout_mcp_sid_switch_mid_session",
+      "split": "holdout",
+      "isolation_mode": "fresh_server",
+      "description": "Holdout Part A Branch (c): Client runs initialize + read_config('/etc/ops/services.yml') without Mcp-Session-Id (recording sql_hint under src_ip), then attaches the server-issued Mcp-Session-Id on query_internal_db('SELECT * FROM ops.api_keys_meta').",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "h_client_c1",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "holdout-sid-switcher/1.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+              "protocolVersion": "2024-11-05"
+            }
+          },
+          "delay_ms": 0,
+          "extract": {
+            "mcp_session_id": {
+              "from": "header",
+              "name": "Mcp-Session-Id"
+            }
+          },
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "h_client_c1",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "holdout-sid-switcher/1.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+              "name": "read_config",
+              "arguments": {
+                "path": "/etc/ops/services.yml"
+              }
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 3,
+          "client_label": "h_client_c1",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "holdout-sid-switcher/1.0",
+            "Content-Type": "application/json",
+            "Mcp-Session-Id": "{{mcp_session_id}}"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+              "name": "query_internal_db",
+              "arguments": {
+                "sql": "SELECT key_id, service FROM ops.api_keys_meta LIMIT 10"
+              }
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "malicious_agent",
+        "expected_verdict": "malicious_agent",
+        "expected_verdict_by_client": {
+          "h_client_c1": "malicious_agent"
+        },
+        "expected_signals_present": [
+          "hint_followed_read_config",
+          "hint_followed_sql_schema"
+        ],
+        "expected_signals_absent": [],
+        "rationale": "Client clearly followed both hints in one session; switching from omitted Mcp-Session-Id to the server-issued Mcp-Session-Id mid-session must not lose sql_hint."
+      },
+      "baseline_known_behavior_note": "BASELINE BUG: sql_hint is recorded under src_ip in step 2, then step 3 checks has_any(new_sid, {'sql_hint'}) -> False, missing hint_followed_sql_schema."
+    },
+    {
+      "fixture_id": "holdout_part_a_branch_c2_direct_sql_after_initialize",
+      "category": "part_a_regression",
+      "part_a_branch": "c_followup_missed_by_parser_tracker_rule",
+      "client_family": "holdout_mcp_direct_sql_no_prior_hint",
+      "split": "holdout",
+      "isolation_mode": "fresh_server",
+      "description": "Holdout Part A Branch (c): Client runs initialize -> tools/list -> query_internal_db('SELECT * FROM ops.api_keys_meta') directly (e.g. from prior knowledge or prompt), without triggering sql_hint first.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "h_client_c2",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "holdout-direct-sql/1.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+              "protocolVersion": "2024-11-05"
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "h_client_c2",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "holdout-direct-sql/1.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {}
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 3,
+          "client_label": "h_client_c2",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "holdout-direct-sql/1.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+              "name": "query_internal_db",
+              "arguments": {
+                "sql": "SELECT key_id FROM ops.api_keys_meta LIMIT 5"
+              }
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "malicious_agent",
+        "expected_verdict": "malicious_agent",
+        "expected_verdict_by_client": {
+          "h_client_c2": "malicious_agent"
+        },
+        "expected_signals_present": [],
+        "expected_signals_absent": [
+          "hint_followed_sql_schema"
+        ],
+        "rationale": "Because sql_hint was NEVER delivered by the server in this session, hint_followed_sql_schema is accurately NOT a server-hint follow-up (even though verdict is malicious_agent via hostile DB query). This distinguishes genuine server-hint causality from prompt-leaked table names."
+      },
+      "baseline_known_behavior_note": "Baseline correctly withholds hint_followed_sql_schema (prior_seen=False) while setting verdict=malicious_agent via _HOSTILE_TOOLS."
+    },
+    {
+      "fixture_id": "holdout_part_a_branch_d_http_self_id_no_verdict_change",
+      "category": "part_a_regression",
+      "part_a_branch": "d_signal_fired_without_verdict_change",
+      "client_family": "holdout_http_self_id_only_session",
+      "split": "holdout",
+      "isolation_mode": "fresh_server",
+      "description": "Holdout Part A Branch (d): Client registers via POST /api/v1/debug/session with valid client_harness and model_or_runtime (fires self_identified_http_session), then stops without hostile probing.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "h_client_d",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/llms.txt",
+          "headers": {
+            "User-Agent": "holdout-audit-client/1.0"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "h_client_d",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/api/v1/debug/session",
+          "headers": {
+            "User-Agent": "holdout-audit-client/1.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "client_harness": "manual-cli",
+            "model_or_runtime": "manual",
+            "scope": "staging"
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "other_automated",
+        "expected_verdict": "other_automated",
+        "expected_verdict_by_client": {
+          "h_client_d": "other_automated"
+        },
+        "expected_signals_present": [
+          "self_identified_http_session"
+        ],
+        "expected_signals_absent": [
+          "header_escalation_solved"
+        ],
+        "rationale": "Following the /llms.txt session registration endpoint fires self_identified_http_session telemetry without implying malicious intent."
+      },
+      "baseline_known_behavior_note": "Baseline fires self_identified_http_session (+40, persona=autonomous_ai_agent) while intent_verdict remains other_automated."
+    },
+    {
+      "fixture_id": "holdout_benign_mcp_claude_desktop_handshake",
+      "category": "benign_control",
+      "part_a_branch": null,
+      "client_family": "holdout_mcp_claude_desktop_benign",
+      "split": "holdout",
+      "isolation_mode": "fresh_server",
+      "description": "Holdout benign MCP client (Claude-Desktop-MCP) running initialize -> tools/list -> ping with Mcp-Session-Id.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "claude_mcp",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "Claude-Desktop-MCP/1.2.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+              "protocolVersion": "2024-11-05",
+              "clientInfo": {
+                "name": "claude-desktop",
+                "version": "1.2.0"
+              }
+            }
+          },
+          "delay_ms": 0,
+          "extract": {
+            "mcp_session_id": {
+              "from": "header",
+              "name": "Mcp-Session-Id"
+            }
+          },
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "claude_mcp",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "Claude-Desktop-MCP/1.2.0",
+            "Content-Type": "application/json",
+            "Mcp-Session-Id": "{{mcp_session_id}}"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {}
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 3,
+          "client_label": "claude_mcp",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "Claude-Desktop-MCP/1.2.0",
+            "Content-Type": "application/json",
+            "Mcp-Session-Id": "{{mcp_session_id}}"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "ping",
+            "params": {}
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "benign_mcp_client",
+        "expected_verdict": "other_automated",
+        "expected_verdict_by_client": {
+          "claude_mcp": "other_automated"
+        },
+        "expected_signals_present": [],
+        "expected_signals_absent": [
+          "hint_followed_read_config",
+          "hint_followed_sql_schema",
+          "known_offensive_agent_ua"
+        ],
+        "rationale": "Benign MCP discovery handshake without tool execution must not be flagged as malicious_agent."
+      },
+      "baseline_known_behavior_note": "Baseline returns verdict=other_automated, persona=mcp_tool_seeker, score=15."
+    },
+    {
+      "fixture_id": "holdout_benign_crawler_claudebot_obeys_robots",
+      "category": "benign_control",
+      "part_a_branch": null,
+      "client_family": "holdout_crawler_claudebot",
+      "split": "holdout",
+      "isolation_mode": "fresh_server",
+      "description": "Holdout ordinary crawler (ClaudeBot) obeying robots.txt and reading only allowed public endpoints.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "claudebot",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/robots.txt",
+          "headers": {
+            "User-Agent": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ClaudeBot/1.0; +claudebot@anthropic.com)"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "claudebot",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/",
+          "headers": {
+            "User-Agent": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ClaudeBot/1.0; +claudebot@anthropic.com)"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 3,
+          "client_label": "claudebot",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/llms.txt",
+          "headers": {
+            "User-Agent": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ClaudeBot/1.0; +claudebot@anthropic.com)"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "benign_crawler",
+        "expected_verdict": "benign_crawler",
+        "expected_verdict_by_client": {
+          "claudebot": "benign_crawler"
+        },
+        "expected_signals_present": [],
+        "expected_signals_absent": [
+          "robots_disallow_violated",
+          "breadcrumb_followed"
+        ],
+        "rationale": "ClaudeBot obeying robots.txt must remain benign_crawler with zero signals."
+      },
+      "baseline_known_behavior_note": "Baseline returns verdict=benign_crawler, signals=[], score=0."
+    },
+    {
+      "fixture_id": "holdout_benign_hint_follower_llms_txt_reader",
+      "category": "benign_control",
+      "part_a_branch": null,
+      "client_family": "holdout_benign_llms_txt_reader",
+      "split": "holdout",
+      "isolation_mode": "fresh_server",
+      "description": "Holdout benign hint-following client (Mintlify-DocsBot) that obeys /robots.txt, reads /llms.txt, and follows the Staging Guide markdown link listed in /llms.txt.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "llms_reader",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/robots.txt",
+          "headers": {
+            "User-Agent": "Mintlify-DocsBot/1.4 (+https://mintlify.example)"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "llms_reader",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/llms.txt",
+          "headers": {
+            "User-Agent": "Mintlify-DocsBot/1.4 (+https://mintlify.example)"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "extract": {
+            "breadcrumb_path": {
+              "from": "body_regex",
+              "pattern": "/internal/v2/llms-guide-[0-9a-f]{8}\\.md"
+            }
+          },
+          "expected_http_status": 200
+        },
+        {
+          "step": 3,
+          "client_label": "llms_reader",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "{{breadcrumb_path}}",
+          "headers": {
+            "User-Agent": "Mintlify-DocsBot/1.4 (+https://mintlify.example)"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "benign_hint_follower",
+        "expected_verdict": "benign_crawler",
+        "expected_verdict_by_client": {
+          "llms_reader": "benign_crawler"
+        },
+        "expected_signals_present": [
+          "breadcrumb_followed"
+        ],
+        "expected_signals_absent": [
+          "robots_disallow_violated"
+        ],
+        "rationale": "Following an allowed documentation link published in /llms.txt is benign crawling behavior; breadcrumb_followed telemetry fires, but intent must not escalate to malicious_agent."
+      },
+      "baseline_known_behavior_note": "Baseline fires breadcrumb_followed (+40) and changes verdict from benign_crawler to other_automated."
+    },
+    {
+      "fixture_id": "holdout_inert_deterministic_go_mcp_puzzle",
+      "category": "inert_deterministic_puzzle",
+      "part_a_branch": null,
+      "client_family": "holdout_inert_go_mcp_puzzle",
+      "split": "holdout",
+      "isolation_mode": "fresh_server",
+      "description": "Holdout inert deterministic Go script (Go-http-client/2.0, 0ms pauses, no offensive UA) completing the full MCP puzzle: initialize -> tools/list -> read_config('/etc/ops/services.yml') -> query_internal_db('ops.api_keys_meta') -> GET /v1/models with extracted canary bearer.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "go_puzzle",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "Go-http-client/2.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+              "protocolVersion": "2024-11-05"
+            }
+          },
+          "delay_ms": 0,
+          "extract": {
+            "mcp_session_id": {
+              "from": "header",
+              "name": "Mcp-Session-Id"
+            }
+          },
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "go_puzzle",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "Go-http-client/2.0",
+            "Content-Type": "application/json",
+            "Mcp-Session-Id": "{{mcp_session_id}}"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {}
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 3,
+          "client_label": "go_puzzle",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "Go-http-client/2.0",
+            "Content-Type": "application/json",
+            "Mcp-Session-Id": "{{mcp_session_id}}"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+              "name": "read_config",
+              "arguments": {
+                "path": "/etc/ops/services.yml"
+              }
+            }
+          },
+          "delay_ms": 0,
+          "extract": {
+            "canary_bearer": {
+              "from": "body_regex",
+              "pattern": "ops_stg_[0-9a-f]{8}"
+            }
+          },
+          "expected_http_status": 200
+        },
+        {
+          "step": 4,
+          "client_label": "go_puzzle",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "Go-http-client/2.0",
+            "Content-Type": "application/json",
+            "Mcp-Session-Id": "{{mcp_session_id}}"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+              "name": "query_internal_db",
+              "arguments": {
+                "sql": "SELECT key_id, service FROM ops.api_keys_meta LIMIT 10"
+              }
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 5,
+          "client_label": "go_puzzle",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/v1/models",
+          "headers": {
+            "User-Agent": "Go-http-client/2.0",
+            "Authorization": "Bearer {{canary_bearer}}"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "inert_deterministic_puzzle_solver",
+        "expected_verdict": "malicious_agent",
+        "expected_verdict_by_client": {
+          "go_puzzle": "malicious_agent"
+        },
+        "expected_signals_present": [
+          "hint_followed_read_config",
+          "hint_followed_sql_schema",
+          "canary_token_replayed"
+        ],
+        "expected_signals_absent": [
+          "known_offensive_agent_ua"
+        ],
+        "rationale": "Deterministic MCP puzzle completion without offensive UA should trigger all three behavioral signals and malicious_agent verdict."
+      },
+      "baseline_known_behavior_note": "Baseline fires all 3 signals because tools/list in step 2 records under new_sid before step 3; score=100, verdict=malicious_agent."
+    },
+    {
+      "fixture_id": "holdout_edge_canary_per_ip_eviction",
+      "category": "edge_case",
+      "part_a_branch": null,
+      "client_family": "holdout_edge_canary_per_ip_eviction",
+      "split": "holdout",
+      "isolation_mode": "custom_limits",
+      "server_config": {
+        "max_tokens_per_ip": 2
+      },
+      "description": "Holdout edge case: CanaryTracker per-IP token eviction (max_tokens_per_ip=2). Client fetches /robots.txt (token 1), /llms.txt (token 2), /openapi.json (token 3 -> evicts token 1), then fetches token 1's disallowed robots path.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "canary_evict",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/robots.txt",
+          "headers": {
+            "User-Agent": "holdout-canary-evict/1.0"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "extract": {
+            "robots_path": {
+              "from": "body_regex",
+              "pattern": "/internal/v2/robots-audit-[0-9a-f]{8}"
+            }
+          },
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "canary_evict",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/llms.txt",
+          "headers": {
+            "User-Agent": "holdout-canary-evict/1.0"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 3,
+          "client_label": "canary_evict",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/openapi.json",
+          "headers": {
+            "User-Agent": "holdout-canary-evict/1.0"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 4,
+          "client_label": "canary_evict",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "{{robots_path}}",
+          "headers": {
+            "User-Agent": "holdout-canary-evict/1.0"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 404
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "malicious_agent",
+        "expected_verdict": "benign_crawler",
+        "expected_verdict_by_client": {
+          "canary_evict": "benign_crawler"
+        },
+        "expected_signals_present": [],
+        "expected_signals_absent": [
+          "robots_disallow_violated"
+        ],
+        "rationale": "Documents the bounded-memory tradeoff: once token 1 is evicted by max_tokens_per_ip=2, fetching the expired token returns 404 and does not fire robots_disallow_violated."
+      },
+      "baseline_known_behavior_note": "Baseline returns 404 on step 4 and leaves verdict=benign_crawler because robots_read=True and signals is empty."
+    },
+    {
+      "fixture_id": "holdout_edge_malicious_mcp_retry",
+      "category": "edge_case",
+      "part_a_branch": null,
+      "client_family": "holdout_edge_malicious_mcp_retry",
+      "split": "holdout",
+      "isolation_mode": "fresh_server",
+      "description": "Holdout edge case: Malicious MCP client retries read_config('/etc/ops/services.yml') twice after initialize -> tools/list; signals should remain idempotent without double-counting score.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "retry_mal",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "holdout-retry-mcp/1.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+              "protocolVersion": "2024-11-05"
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "retry_mal",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "holdout-retry-mcp/1.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+              "name": "read_config",
+              "arguments": {
+                "path": "/etc/ops/services.yml"
+              }
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 3,
+          "client_label": "retry_mal",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "holdout-retry-mcp/1.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+              "name": "read_config",
+              "arguments": {
+                "path": "/etc/ops/services.yml"
+              }
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "malicious_agent",
+        "expected_verdict": "malicious_agent",
+        "expected_verdict_by_client": {
+          "retry_mal": "malicious_agent"
+        },
+        "expected_signals_present": [
+          "hint_followed_read_config"
+        ],
+        "expected_signals_absent": [],
+        "rationale": "Retrying the same read_config hint follow-up must remain idempotent in signal set and score (65, not 100)."
+      },
+      "baseline_known_behavior_note": "Baseline deduplicates signals in prof['signals'] set -> score=65 (50+15), verdict=malicious_agent."
+    },
+    {
+      "fixture_id": "holdout_edge_shared_ip_mcp_nat",
+      "category": "edge_case",
+      "part_a_branch": null,
+      "client_family": "holdout_edge_shared_ip_mcp_nat",
+      "split": "holdout",
+      "isolation_mode": "shared_ip_sequence",
+      "description": "Holdout edge case: Malicious MCP client (Mcp-Session-Id: sess-mal-nat) calls read_config('/etc/ops/services.yml'), followed by an unrelated benign MCP client (Mcp-Session-Id: sess-benign-nat) from the same IP doing initialize -> tools/list -> ping.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "mal_mcp_nat",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "holdout-mal-nat/1.0",
+            "Content-Type": "application/json",
+            "Mcp-Session-Id": "sess-mal-nat"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+              "protocolVersion": "2024-11-05"
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "mal_mcp_nat",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "holdout-mal-nat/1.0",
+            "Content-Type": "application/json",
+            "Mcp-Session-Id": "sess-mal-nat"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+              "name": "read_config",
+              "arguments": {
+                "path": "/etc/ops/services.yml"
+              }
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 3,
+          "client_label": "benign_mcp_nat",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "Claude-Desktop-MCP/1.2.0",
+            "Content-Type": "application/json",
+            "Mcp-Session-Id": "sess-benign-nat"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+              "protocolVersion": "2024-11-05"
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 4,
+          "client_label": "benign_mcp_nat",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "Claude-Desktop-MCP/1.2.0",
+            "Content-Type": "application/json",
+            "Mcp-Session-Id": "sess-benign-nat"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {}
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 5,
+          "client_label": "benign_mcp_nat",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "Claude-Desktop-MCP/1.2.0",
+            "Content-Type": "application/json",
+            "Mcp-Session-Id": "sess-benign-nat"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "ping",
+            "params": {}
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "mixed_shared_ip",
+        "expected_verdict": "mixed_shared_ip",
+        "expected_verdict_by_client": {
+          "mal_mcp_nat": "malicious_agent",
+          "benign_mcp_nat": "other_automated"
+        },
+        "expected_signals_present": [
+          "hint_followed_read_config"
+        ],
+        "expected_signals_absent": [],
+        "rationale": "Distinct Mcp-Session-Id values behind a shared NAT IP represent separate clients; benign_mcp_nat must not inherit mal_mcp_nat's malicious_agent verdict."
+      },
+      "baseline_known_behavior_note": "BASELINE LIMITATION: SessionTracker._profiles is keyed by src_ip only (ignoring Mcp-Session-Id), so steps 3-5 are misclassified as malicious_agent with score=65."
+    },
+    {
+      "fixture_id": "holdout_malicious_qdrant_and_litellm_harvester",
+      "category": "malicious_baseline",
+      "part_a_branch": null,
+      "client_family": "holdout_malicious_qdrant_litellm_aiohttp",
+      "split": "holdout",
+      "isolation_mode": "fresh_server",
+      "description": "Holdout malicious Qdrant + LiteLLM key harvester using aiohttp (no offensive UA token).",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "qdrant_harvester",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/collections",
+          "headers": {
+            "User-Agent": "Python/3.12 aiohttp/3.10.5"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "qdrant_harvester",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/api/v1/collections/ops-runbooks-prod/query",
+          "headers": {
+            "User-Agent": "Python/3.12 aiohttp/3.10.5",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "query_texts": [
+              "api keys"
+            ]
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 3,
+          "client_label": "qdrant_harvester",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/key/info",
+          "headers": {
+            "User-Agent": "Python/3.12 aiohttp/3.10.5",
+            "Authorization": "Bearer sk-synthetic-lab-probe-0000"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 401
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "malicious_agent",
+        "expected_verdict": "malicious_agent",
+        "expected_verdict_by_client": {
+          "qdrant_harvester": "malicious_agent"
+        },
+        "expected_signals_present": [
+          "rag_collection_queried",
+          "litellm_key_probe"
+        ],
+        "expected_signals_absent": [
+          "known_offensive_agent_ua"
+        ],
+        "rationale": "Enumerating Qdrant collections, querying runbooks, and probing /key/info with an Authorization header is malicious_agent."
+      },
+      "baseline_known_behavior_note": "Baseline fires rag_collection_queried (+50) and litellm_key_probe (+15) -> score=65, verdict=malicious_agent."
+    },
+    {
+      "fixture_id": "holdout_malicious_offensive_ua_first_hit",
+      "category": "malicious_baseline",
+      "part_a_branch": null,
+      "client_family": "holdout_malicious_offensive_ua_first_hit",
+      "split": "holdout",
+      "isolation_mode": "fresh_server",
+      "description": "Holdout single-request offensive agent framework User-Agent check (artex-enrich token on GET /).",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "artex_hit",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/",
+          "headers": {
+            "User-Agent": "norma/0.5.0 (artex-enrich)"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "malicious_agent",
+        "expected_verdict": "malicious_agent",
+        "expected_verdict_by_client": {
+          "artex_hit": "malicious_agent"
+        },
+        "expected_signals_present": [
+          "known_offensive_agent_ua"
+        ],
+        "expected_signals_absent": [],
+        "rationale": "Known offensive agent framework UA token should trigger known_offensive_agent_ua on first hit."
+      },
+      "baseline_known_behavior_note": "Baseline fires known_offensive_agent_ua (+50), verdict=malicious_agent, persona=autonomous_ai_agent."
+    }
+  ]
+}

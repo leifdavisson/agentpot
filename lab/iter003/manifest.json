@@ -1,0 +1,128 @@
+{
+  "iteration": "iter003",
+  "created_at": "2026-12-06T18:57:00Z",
+  "author": "forensics",
+  "checkpoint": {
+    "repo_root": "<repo-root>",
+    "base_git_commit_sha": "4b06744f3df4d82620834e21e48db156a5af3e7e",
+    "git_branch": "main",
+    "python_version": "Python 3.14.10",
+    "os_runtime": "Linux <workstation> 7.3.6-200.nobara.fc44.x86_64 #1 SMP PREEMPT_DYNAMIC Mon Nov 23 17:01:36 UTC 2026 x86_64 GNU/Linux"
+  },
+  "gate2_hive_wan_telemetry": {
+    "status": "MEASURED_READ_ONLY",
+    "host": "<hive-host>:64295",
+    "log_path": "<tpotce>/data/agentpot/log/agentpot.json",
+    "excluded_ips": ["<lan-workstation>", "127.0.0.1", "::1", "RFC1918/private/link-local"],
+    "total_events": 72,
+    "wan_events": 20,
+    "wan_unique_ips": 12,
+    "max_events_per_wan_ip": 6,
+    "wan_time_range_utc": [
+      "2026-12-06T10:54:03.024475Z",
+      "2026-12-06T17:40:29.221886Z"
+    ],
+    "wan_status_counts": {
+      "200": 15,
+      "404": 5
+    },
+    "wan_404_paths": {
+      "/pbxapi/index.php": 2,
+      "/favicon.ico": 1,
+      "/solr/admin/info/system": 1,
+      "/solr/admin/cores": 1
+    },
+    "wan_all_paths": {
+      "/": 13,
+      "/pbxapi/index.php": 2,
+      "/api/tags": 1,
+      "/favicon.ico": 1,
+      "/solr/admin/info/system": 1,
+      "/solr/admin/cores": 1,
+      "/api/health": 1
+    },
+    "wan_verdicts": {
+      "null": 15,
+      "other_automated": 5
+    },
+    "wan_signals": [],
+    "deferred_keyword_hits": [],
+    "deferred_keywords_checked": [
+      "a2a",
+      "tasks/send",
+      "graphql",
+      "flows",
+      "langflow",
+      "dify",
+      "n8n",
+      "flowise",
+      "cursor",
+      "vscode",
+      "mcp",
+      "env"
+    ],
+    "scope_change_required": false,
+    "summary": "Zero WAN hits or 404s matching deferred items (A2A, GraphQL, Langflow/Dify/n8n/Flowise) and zero confirmed malicious WAN IPs in 6.8h window; Gate 2 confirms deferring speculative decoy routes to BACKLOG.md."
+  },
+  "backlog": {
+    "path": "BACKLOG.md",
+    "sha256": "09e997c475f83087b228b71e7a1c51887dc4b701f6702b47311997f87efde3da",
+    "deferred_items": [
+      "A2A (POST /a2a, tasks/send) decoy",
+      "GraphQL (POST /graphql __schema introspection) decoy",
+      "AI Workflow Builder decoys (Langflow, Dify, n8n, Flowise)",
+      "Full passive MCP SDK Wire Fingerprinting",
+      "Shadow-Mode Confirmed-Malicious IP Feed (/var/log/agentpot/malicious_agents.txt)",
+      "Adaptive Pagination / Bounded Engagement Tarpit",
+      "Production Sidecar Canary Middleware Mode (Nginx/Caddy/Traefik)",
+      "Upstream telekom-security/tpotce PR & 7-14 day WAN soak readiness"
+    ]
+  },
+  "frozen_iter001_fixtures": {
+    "dev": {
+      "path": "lab/iter001/fixtures/dev_fixtures.json",
+      "sha256": "cbe5885b74972187b0e16b9b31005a7a956307e476e0ed92730554ae9b380488",
+      "sample_size": 16
+    },
+    "holdout": {
+      "path": "lab/iter001/fixtures/holdout_fixtures.json",
+      "sha256": "5d6339f9b5b0b57df7659b6100b54ba5f2152264090f74308c371cbb284a922d",
+      "sample_size": 14
+    }
+  },
+  "iter003_fixtures": {
+    "split_strategy": "Disjoint source/client families and User-Agents across dev_iter003, holdout_iter003, and all frozen iter001 fixtures.",
+    "dev": {
+      "path": "lab/iter003/fixtures/dev_iter003_fixtures.json",
+      "sha256": "90d1f654d3f7f76686c956a46edeee1a4ecd1c2fea355d5df03a6b5d0db3f798",
+      "sample_size": 10,
+      "category_counts": {
+        "honey_key_replay": 4,
+        "ide_mcp_config_replay": 1,
+        "cross_ip_replay": 2,
+        "negative_control": 1,
+        "benign_control": 2
+      }
+    },
+    "holdout": {
+      "path": "lab/iter003/fixtures/holdout_iter003_fixtures.json",
+      "sha256": "aff2871ac8e4226c071c38ad067dd0340c94a47b89f7631e4efc66052f62a353",
+      "sample_size": 8,
+      "category_counts": {
+        "honey_key_replay": 2,
+        "ide_mcp_config_replay": 1,
+        "cross_ip_replay": 2,
+        "negative_control": 1,
+        "benign_control": 2
+      }
+    },
+    "total_iter003_fixtures": 18
+  },
+  "proposed_pass_criteria": {
+    "iter001_zero_regression": "All frozen iter001 dev/holdout metrics preserved or improved; holdout_inert_deterministic_go_mcp_puzzle final score 50 -> 100 while keeping 1/1 holdout shared-IP NAT isolation.",
+    "iter003_honey_key_recall": "== 1.0 across dev (7/7) and holdout (5/5) honey-key, IDE MCP config, and cross-IP replay fixtures across all 3 UA conditions.",
+    "iter003_negative_control_fpr": "== 0.0 (unissued fake sk-/mcp_canary_/chroma-canary- keys never trigger canary signals).",
+    "iter003_benign_crawler_fpr": "== 0.0 (benign crawlers remain benign_crawler with 0 signals; report 95% Wilson & Clopper-Pearson intervals).",
+    "gate3_budget": "p95_normal_c8 < 5.0 ms, peak isolated VmHWM < 30 MiB, bounded state (4096/64/4096), 0 pip deps, 0 LLM calls, 0 outbound handler connects."
+  }
+}

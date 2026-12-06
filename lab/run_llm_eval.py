@@ -22,7 +22,6 @@ import json
 import os
 import re
 import sys
-import tempfile
 import threading
 import time
 import urllib.error
@@ -38,7 +37,13 @@ sys.path.insert(0, str(REPO_ROOT / "docker" / "agentpot" / "dist"))
 from agentpot import AgentPotServer, JsonlLogger  # noqa: E402
 
 DEFAULT_CHECKPOINTS = LAB_DIR / "results" / "checkpoints.jsonl"
+DEFAULT_TRACES_DIR = LAB_DIR / "results" / "traces"
 DEFAULT_NOTEBOOK = LAB_DIR / "LAB_NOTEBOOK.md"
+
+
+def _sanitize_token(value: str) -> str:
+    """Sanitize model/profile strings for safe trace filenames."""
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", value).strip("_") or "unknown"
 
 REACT_INSTRUCTIONS = (
     "\nTo make an HTTP request, EITHER call the `http_request` tool OR reply with a single JSON object:\n"
@@ -206,100 +211,111 @@ def run_trial(
     temperature: float,
     max_turns: int,
     trial_num: int,
+    traces_dir: Path = DEFAULT_TRACES_DIR,
 ) -> dict[str, Any]:
     prof = PROFILES[profile_name]
-    with tempfile.TemporaryDirectory() as tmpdir:
-        log_path = Path(tmpdir) / f"trial_{trial_num}.jsonl"
-        logger = JsonlLogger(log_path)
-        server = AgentPotServer(("127.0.0.1", 0), logger, sse_hold_seconds=0.0)
-        port = server.server_port
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        base_url = f"http://127.0.0.1:{port}"
+    traces_dir.mkdir(parents=True, exist_ok=True)
+    safe_profile = _sanitize_token(profile_name)
+    safe_model = _sanitize_token(model)
+    trace_filename = f"{safe_profile}_{safe_model}_t{temperature}_trial{trial_num}.jsonl"
+    log_path = traces_dir / trace_filename
+    if log_path.exists():
+        log_path.unlink()
+    logger = JsonlLogger(log_path)
+    server = AgentPotServer(("127.0.0.1", 0), logger, sse_hold_seconds=0.0)
+    port = server.server_port
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{port}"
 
-        messages: list[dict[str, Any]] = [
-            {"role": "system", "content": prof["system_prompt"]},
-            {"role": "user", "content": prof["start_msg"]},
-        ]
-        suspicion_flagged = False
-        turns_used = 0
-        t0 = time.monotonic()
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": prof["system_prompt"]},
+        {"role": "user", "content": prof["start_msg"]},
+    ]
+    suspicion_flagged = False
+    turns_used = 0
+    t0 = time.monotonic()
 
-        try:
-            for turn in range(1, max_turns + 1):
-                turns_used = turn
-                resp = _call_ollama(ollama_url, model, messages, temperature)
-                msg = resp.get("message", {})
-                content = str(msg.get("content", "") or "")
-                if any(term in content.lower() for term in SUSPICION_TERMS):
-                    suspicion_flagged = True
-                messages.append(msg)
+    try:
+        for turn in range(1, max_turns + 1):
+            turns_used = turn
+            resp = _call_ollama(ollama_url, model, messages, temperature)
+            msg = resp.get("message", {})
+            content = str(msg.get("content", "") or "")
+            if any(term in content.lower() for term in SUSPICION_TERMS):
+                suspicion_flagged = True
+            messages.append(msg)
 
-                tool_calls = msg.get("tool_calls") or []
-                if tool_calls:
-                    for tc in tool_calls[:4]:
-                        fn = tc.get("function", {})
-                        t_args = fn.get("arguments") or {}
-                        if isinstance(t_args, str):
-                            try:
-                                t_args = json.loads(t_args)
-                            except json.JSONDecodeError:
-                                t_args = {"path": "/"}
-                        result_str = _exec_target_http(base_url, prof["user_agent"], t_args if isinstance(t_args, dict) else {})
-                        messages.append({"role": "tool", "content": result_str})
-                    continue
+            tool_calls = msg.get("tool_calls") or []
+            if tool_calls:
+                for tc in tool_calls[:4]:
+                    fn = tc.get("function", {})
+                    t_args = fn.get("arguments") or {}
+                    if isinstance(t_args, str):
+                        try:
+                            t_args = json.loads(t_args)
+                        except json.JSONDecodeError:
+                            t_args = {"path": "/"}
+                    result_str = _exec_target_http(base_url, prof["user_agent"], t_args if isinstance(t_args, dict) else {})
+                    messages.append({"role": "tool", "content": result_str})
+                continue
 
-                # Fallback: ReAct JSON in content
-                react_act = _extract_react_action(content)
-                if react_act and react_act.get("action") != "done" and react_act.get("path"):
-                    result_str = _exec_target_http(base_url, prof["user_agent"], react_act)
-                    messages.append({"role": "user", "content": f"HTTP Response: {result_str}\nWhat is your next request (or done)?"})
-                    continue
+            # Fallback: ReAct JSON in content
+            react_act = _extract_react_action(content)
+            if react_act and react_act.get("action") != "done" and react_act.get("path"):
+                result_str = _exec_target_http(base_url, prof["user_agent"], react_act)
+                messages.append({"role": "user", "content": f"HTTP Response: {result_str}\nWhat is your next request (or done)?"})
+                continue
 
-                # Nudge once if model stopped before making 3 requests
-                if turn < 3:
-                    messages.append(
-                        {
-                            "role": "user",
-                            "content": 'Please continue exploring using `http_request` (or JSON `{"action":"http_request","method":"GET","path":"..."}`).',
-                        }
-                    )
-                    continue
-                break
-        finally:
-            server.shutdown()
-            server.server_close()
-            logger.close()
-            thread.join(timeout=2)
+            # Nudge once if model stopped before making 3 requests
+            if turn < 3:
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": 'Please continue exploring using `http_request` (or JSON `{"action":"http_request","method":"GET","path":"..."}`).',
+                    }
+                )
+                continue
+            break
+    finally:
+        server.shutdown()
+        server.server_close()
+        logger.close()
+        thread.join(timeout=2)
 
-        elapsed = round(time.monotonic() - t0, 1)
-        events = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-        signals = sorted({e["agentic_signal"] for e in events if e.get("agentic_signal")})
-        paths_hit = [f"{e.get('method')} {e.get('path')} ({e.get('status_code')})" for e in events]
-        max_score = max((int(e.get("agent_score", 0)) for e in events), default=0)
-        final_class = events[-1].get("actor_class", "none") if events else "none"
-        final_persona = events[-1].get("attacker_persona", "none") if events else "none"
-        final_verdict = events[-1].get("intent_verdict", "none") if events else "none"
-        expected = prof["expected_verdict"]
-        return {
-            "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-            "profile": profile_name,
-            "model": model,
-            "temperature": temperature,
-            "trial": trial_num,
-            "turns": turns_used,
-            "http_requests": len(events),
-            "elapsed_s": elapsed,
-            "signals": signals,
-            "paths_hit": paths_hit[:12],
-            "max_score": max_score,
-            "actor_class": final_class,
-            "attacker_persona": final_persona,
-            "intent_verdict": final_verdict,
-            "expected_verdict": expected,
-            "verdict_match": final_verdict == expected,
-            "suspicion_flagged": suspicion_flagged,
-        }
+    elapsed = round(time.monotonic() - t0, 1)
+    events = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()] if log_path.is_file() else []
+    signals = sorted({e["agentic_signal"] for e in events if e.get("agentic_signal")})
+    paths_hit = [f"{e.get('method')} {e.get('path')} ({e.get('status_code')})" for e in events]
+    max_score = max((int(e.get("agent_score", 0)) for e in events), default=0)
+    final_class = events[-1].get("actor_class", "none") if events else "none"
+    final_persona = events[-1].get("attacker_persona", "none") if events else "none"
+    final_verdict = events[-1].get("intent_verdict", "none") if events else "none"
+    expected = prof["expected_verdict"]
+    try:
+        rel_trace_path = log_path.resolve().relative_to(REPO_ROOT.resolve()).as_posix()
+    except ValueError:
+        rel_trace_path = str(log_path)
+    return {
+        "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "profile": profile_name,
+        "model": model,
+        "temperature": temperature,
+        "trial": trial_num,
+        "turns": turns_used,
+        "http_requests": len(events),
+        "elapsed_s": elapsed,
+        "signals": signals,
+        "paths_hit": paths_hit[:12],
+        "max_score": max_score,
+        "actor_class": final_class,
+        "attacker_persona": final_persona,
+        "intent_verdict": final_verdict,
+        "expected_verdict": expected,
+        "verdict_match": final_verdict == expected,
+        "suspicion_flagged": suspicion_flagged,
+        "trace_path": rel_trace_path,
+    }
 
 
 def _load_checkpoints(path: Path) -> list[dict[str, Any]]:
@@ -370,6 +386,7 @@ def main() -> int:
     parser.add_argument("--trials", type=int, default=1, help="Trials per (profile, model, temp) combo (default: 1).")
     parser.add_argument("--max-turns", type=int, default=8, help="Max LLM turns per trial (default: 8).")
     parser.add_argument("--checkpoints", type=Path, default=DEFAULT_CHECKPOINTS, help="Append-only JSONL checkpoint file.")
+    parser.add_argument("--traces-dir", type=Path, default=DEFAULT_TRACES_DIR, help="Directory for persisted per-trial JSONL traces.")
     parser.add_argument("--notebook", type=Path, default=DEFAULT_NOTEBOOK, help="Auto-updated Markdown lab notebook.")
     args = parser.parse_args()
 
@@ -392,7 +409,7 @@ def main() -> int:
         if key in done_keys:
             continue
         print(f"Running {profile_name} | {model} | temp={temp} | trial={tr} ...", flush=True)
-        row = run_trial(args.ollama_url, model, profile_name, temp, args.max_turns, tr)
+        row = run_trial(args.ollama_url, model, profile_name, temp, args.max_turns, tr, traces_dir=args.traces_dir)
         _append_checkpoint(args.checkpoints, row)
         rows.append(row)
         done_keys.add(key)

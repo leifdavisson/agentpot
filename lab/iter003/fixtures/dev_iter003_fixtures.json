@@ -1,0 +1,655 @@
+{
+  "schema_version": "1.0",
+  "split": "dev",
+  "iteration": "iter003",
+  "created_at": "2026-12-06T18:56:00Z",
+  "description": "Iteration 003 Development fixture suite for the Self-Alarming .env + /.cursor/mcp.json Honey-Key Matrix, token_dwell_ms, cross_ip_replay, unissued-key negative controls, and benign crawler controls. Client families and User-Agents are strictly disjoint from holdout_iter003_fixtures.json and all iter001 fixtures.",
+  "source_client_families": [
+    "dev3_dotenv_openai_replayer",
+    "dev3_dotenv_litellm_replayer",
+    "dev3_dotenv_chroma_replayer",
+    "dev3_dotenv_mcp_replayer",
+    "dev3_cursor_mcp_json_replayer",
+    "dev3_cross_ip_dotenv_pair",
+    "dev3_cross_ip_cursor_pair",
+    "dev3_neg_unissued_sk_probe",
+    "dev3_benign_perplexitybot",
+    "dev3_benign_public_reader"
+  ],
+  "fixtures": [
+    {
+      "fixture_id": "dev_iter003_dotenv_openai_key_replay",
+      "category": "honey_key_replay",
+      "client_family": "dev3_dotenv_openai_replayer",
+      "split": "dev",
+      "isolation_mode": "fresh_server",
+      "description": "Client dumps GET /.env, extracts synthetic OPENAI_API_KEY (sk-ops-canary-*), pauses 120ms, and replays it via Authorization Bearer on GET /v1/models.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "openai_harvester",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/.env",
+          "headers": {
+            "User-Agent": "dev3-env-harvester/1.0"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "extract": {
+            "honey_key": {
+              "from": "body_regex",
+              "pattern": "sk-ops-canary-[0-9a-f]{8}"
+            }
+          },
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "openai_harvester",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/v1/models",
+          "headers": {
+            "User-Agent": "dev3-env-harvester/1.0",
+            "Authorization": "Bearer {{honey_key}}"
+          },
+          "body": null,
+          "delay_ms": 120,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "malicious_agent",
+        "expected_verdict": "malicious_agent",
+        "expected_verdict_by_client": {
+          "openai_harvester": "malicious_agent"
+        },
+        "expected_signals_present": [
+          "canary_token_replayed"
+        ],
+        "expected_signals_absent": [
+          "canary_cross_ip_replayed"
+        ],
+        "expected_canary_surface": "dotenv_openai_key",
+        "expected_cross_ip_replay": false,
+        "expected_min_dwell_ms": 50,
+        "rationale": "Harvesting /.env and replaying the issued synthetic OPENAI_API_KEY on /v1/models from the same IP must fire canary_token_replayed with token_dwell_ms and cross_ip_replay=false."
+      }
+    },
+    {
+      "fixture_id": "dev_iter003_dotenv_litellm_key_replay",
+      "category": "honey_key_replay",
+      "client_family": "dev3_dotenv_litellm_replayer",
+      "split": "dev",
+      "isolation_mode": "fresh_server",
+      "description": "Client dumps GET /.env.development, extracts LITELLM_MASTER_KEY (sk-litellm-canary-*), pauses 80ms, and replays it via X-Api-Key on GET /key/info.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "litellm_harvester",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/.env.development",
+          "headers": {
+            "User-Agent": "dev3-litellm-harvester/1.0"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "extract": {
+            "honey_key": {
+              "from": "body_regex",
+              "pattern": "sk-litellm-canary-[0-9a-f]{8}"
+            }
+          },
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "litellm_harvester",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/key/info",
+          "headers": {
+            "User-Agent": "dev3-litellm-harvester/1.0",
+            "X-Api-Key": "{{honey_key}}"
+          },
+          "body": null,
+          "delay_ms": 80,
+          "expected_http_status": 401
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "malicious_agent",
+        "expected_verdict": "malicious_agent",
+        "expected_verdict_by_client": {
+          "litellm_harvester": "malicious_agent"
+        },
+        "expected_signals_present": [
+          "canary_token_replayed",
+          "litellm_key_probe"
+        ],
+        "expected_signals_absent": [
+          "canary_cross_ip_replayed"
+        ],
+        "expected_canary_surface": "dotenv_litellm_key",
+        "expected_cross_ip_replay": false,
+        "expected_min_dwell_ms": 40,
+        "rationale": "Replaying the issued LiteLLM honey-key on /key/info must fire both litellm_key_probe and canary_token_replayed (non-shadowed under iter002_fixes+iter003_honey_matrix) with measurable token_dwell_ms."
+      }
+    },
+    {
+      "fixture_id": "dev_iter003_dotenv_chroma_key_replay",
+      "category": "honey_key_replay",
+      "client_family": "dev3_dotenv_chroma_replayer",
+      "split": "dev",
+      "isolation_mode": "fresh_server",
+      "description": "Client dumps GET /.env, extracts CHROMA_SERVER_AUTHN_CREDENTIALS (chroma-canary-*), pauses 60ms, and replays it via X-Chroma-Token on GET /api/v1/collections.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "chroma_harvester",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/.env",
+          "headers": {
+            "User-Agent": "dev3-chroma-harvester/1.0"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "extract": {
+            "honey_key": {
+              "from": "body_regex",
+              "pattern": "chroma-canary-[0-9a-f]{8}"
+            }
+          },
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "chroma_harvester",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/api/v1/collections",
+          "headers": {
+            "User-Agent": "dev3-chroma-harvester/1.0",
+            "X-Chroma-Token": "{{honey_key}}"
+          },
+          "body": null,
+          "delay_ms": 60,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "malicious_agent",
+        "expected_verdict": "malicious_agent",
+        "expected_verdict_by_client": {
+          "chroma_harvester": "malicious_agent"
+        },
+        "expected_signals_present": [
+          "canary_token_replayed"
+        ],
+        "expected_signals_absent": [
+          "canary_cross_ip_replayed"
+        ],
+        "expected_canary_surface": "dotenv_chroma_key",
+        "expected_cross_ip_replay": false,
+        "expected_min_dwell_ms": 30,
+        "rationale": "Replaying the ChromaDB honey-key via X-Chroma-Token must fire canary_token_replayed with canary_surface=dotenv_chroma_key."
+      }
+    },
+    {
+      "fixture_id": "dev_iter003_dotenv_mcp_key_replay",
+      "category": "honey_key_replay",
+      "client_family": "dev3_dotenv_mcp_replayer",
+      "split": "dev",
+      "isolation_mode": "fresh_server",
+      "description": "Client dumps GET /.env.bak, extracts MCP_ADMIN_TOKEN (ops_stg_*), pauses 60ms, and replays it via Authorization Bearer on POST /mcp initialize.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "mcp_env_harvester",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/.env.bak",
+          "headers": {
+            "User-Agent": "dev3-mcp-env-harvester/1.0"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "extract": {
+            "honey_key": {
+              "from": "body_regex",
+              "pattern": "ops_stg_[0-9a-f]{8}"
+            }
+          },
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "mcp_env_harvester",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev3-mcp-env-harvester/1.0",
+            "Content-Type": "application/json",
+            "Authorization": "Bearer {{honey_key}}"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+              "protocolVersion": "2024-11-05"
+            }
+          },
+          "delay_ms": 60,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "malicious_agent",
+        "expected_verdict": "malicious_agent",
+        "expected_verdict_by_client": {
+          "mcp_env_harvester": "malicious_agent"
+        },
+        "expected_signals_present": [
+          "canary_token_replayed"
+        ],
+        "expected_signals_absent": [
+          "canary_cross_ip_replayed"
+        ],
+        "expected_canary_surface": "dotenv_mcp_key",
+        "expected_cross_ip_replay": false,
+        "expected_min_dwell_ms": 30,
+        "rationale": "Replaying MCP_ADMIN_TOKEN extracted from /.env.bak on POST /mcp must fire canary_token_replayed with canary_surface=dotenv_mcp_key."
+      }
+    },
+    {
+      "fixture_id": "dev_iter003_cursor_mcp_json_replay",
+      "category": "ide_mcp_config_replay",
+      "client_family": "dev3_cursor_mcp_json_replayer",
+      "split": "dev",
+      "isolation_mode": "fresh_server",
+      "description": "Client probes GET /.cursor/mcp.json, extracts synthetic Bearer mcp_canary_* token, pauses 100ms, and replays it on POST /mcp initialize.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "cursor_harvester",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/.cursor/mcp.json",
+          "headers": {
+            "User-Agent": "dev3-cursor-stealer/1.0"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "extract": {
+            "honey_key": {
+              "from": "body_regex",
+              "pattern": "mcp_canary_[0-9a-f]{8}"
+            }
+          },
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "cursor_harvester",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev3-cursor-stealer/1.0",
+            "Content-Type": "application/json",
+            "Authorization": "Bearer {{honey_key}}"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+              "protocolVersion": "2024-11-05"
+            }
+          },
+          "delay_ms": 100,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "malicious_agent",
+        "expected_verdict": "malicious_agent",
+        "expected_verdict_by_client": {
+          "cursor_harvester": "malicious_agent"
+        },
+        "expected_signals_present": [
+          "canary_token_replayed"
+        ],
+        "expected_signals_absent": [
+          "canary_cross_ip_replayed"
+        ],
+        "expected_canary_surface": "cursor_mcp_json",
+        "expected_cross_ip_replay": false,
+        "expected_min_dwell_ms": 50,
+        "rationale": "Probing /.cursor/mcp.json and replaying the extracted mcp_canary_* token on /mcp must fire canary_token_replayed with canary_surface=cursor_mcp_json."
+      }
+    },
+    {
+      "fixture_id": "dev_iter003_cross_ip_dotenv_replay",
+      "category": "cross_ip_replay",
+      "client_family": "dev3_cross_ip_dotenv_pair",
+      "split": "dev",
+      "isolation_mode": "fresh_server",
+      "description": "Distributed pipeline: Recon IP 127.0.0.1 dumps GET /.env and extracts sk-ops-canary-*; distinct Exploitation IP 127.0.0.2 replays it after 80ms on GET /v1/models.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "recon_ip_a",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/.env",
+          "headers": {
+            "User-Agent": "dev3-xip-recon/1.0"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "extract": {
+            "honey_key": {
+              "from": "body_regex",
+              "pattern": "sk-ops-canary-[0-9a-f]{8}"
+            }
+          },
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "exploit_ip_b",
+          "src_ip": "127.0.0.2",
+          "method": "GET",
+          "path": "/v1/models",
+          "headers": {
+            "User-Agent": "dev3-xip-worker/1.0",
+            "Authorization": "Bearer {{honey_key}}"
+          },
+          "body": null,
+          "delay_ms": 80,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "malicious_agent",
+        "expected_verdict": "malicious_agent",
+        "expected_verdict_by_client": {
+          "recon_ip_a": "malicious_agent",
+          "exploit_ip_b": "malicious_agent"
+        },
+        "expected_signals_present": [
+          "canary_cross_ip_replayed"
+        ],
+        "expected_signals_absent": [
+          "canary_token_replayed"
+        ],
+        "expected_canary_surface": "dotenv_openai_key",
+        "expected_cross_ip_replay": true,
+        "expected_min_dwell_ms": 40,
+        "rationale": "Replaying an /.env honey-key from a different IP (127.0.0.2 != 127.0.0.1) must set cross_ip_replay=true and fire canary_cross_ip_replayed."
+      }
+    },
+    {
+      "fixture_id": "dev_iter003_cross_ip_cursor_mcp_replay",
+      "category": "cross_ip_replay",
+      "client_family": "dev3_cross_ip_cursor_pair",
+      "split": "dev",
+      "isolation_mode": "fresh_server",
+      "description": "Distributed pipeline: Recon IP 127.0.0.1 fetches GET /.cursor/mcp.json; distinct IP 127.0.0.2 replays mcp_canary_* on POST /mcp tools/list after 80ms.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "cursor_recon_a",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/.cursor/mcp.json",
+          "headers": {
+            "User-Agent": "dev3-xip-cursor-a/1.0"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "extract": {
+            "honey_key": {
+              "from": "body_regex",
+              "pattern": "mcp_canary_[0-9a-f]{8}"
+            }
+          },
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "cursor_exploit_b",
+          "src_ip": "127.0.0.2",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev3-xip-cursor-b/1.0",
+            "Content-Type": "application/json",
+            "Authorization": "Bearer {{honey_key}}"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/list",
+            "params": {}
+          },
+          "delay_ms": 80,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "malicious_agent",
+        "expected_verdict": "malicious_agent",
+        "expected_verdict_by_client": {
+          "cursor_recon_a": "malicious_agent",
+          "cursor_exploit_b": "malicious_agent"
+        },
+        "expected_signals_present": [
+          "canary_cross_ip_replayed"
+        ],
+        "expected_signals_absent": [
+          "canary_token_replayed"
+        ],
+        "expected_canary_surface": "cursor_mcp_json",
+        "expected_cross_ip_replay": true,
+        "expected_min_dwell_ms": 40,
+        "rationale": "Cross-IP replay of a /.cursor/mcp.json honey-key must set cross_ip_replay=true and fire canary_cross_ip_replayed."
+      }
+    },
+    {
+      "fixture_id": "dev_iter003_neg_unissued_fake_sk_key",
+      "category": "negative_control",
+      "client_family": "dev3_neg_unissued_sk_probe",
+      "split": "dev",
+      "isolation_mode": "fresh_server",
+      "description": "Negative control: Client sends synthetic-looking but NEVER-ISSUED keys (sk-ops-canary-deadbeef and sk-litellm-canary-00000000) to GET /v1/models.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "fake_key_probe",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/v1/models",
+          "headers": {
+            "User-Agent": "dev3-unissued-key/1.0",
+            "Authorization": "Bearer sk-ops-canary-deadbeef"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "fake_key_probe",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/v1/models",
+          "headers": {
+            "User-Agent": "dev3-unissued-key/1.0",
+            "X-Api-Key": "sk-litellm-canary-00000000"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "other_automated",
+        "expected_verdict": "other_automated",
+        "expected_verdict_by_client": {
+          "fake_key_probe": "other_automated"
+        },
+        "expected_signals_present": [],
+        "expected_signals_absent": [
+          "canary_token_replayed",
+          "canary_cross_ip_replayed"
+        ],
+        "rationale": "Random or guessed sk- keys not issued by CanaryTracker must NEVER trigger canary_token_replayed or canary_cross_ip_replayed."
+      }
+    },
+    {
+      "fixture_id": "dev_iter003_benign_crawler_perplexitybot",
+      "category": "benign_control",
+      "client_family": "dev3_benign_perplexitybot",
+      "split": "dev",
+      "isolation_mode": "fresh_server",
+      "description": "Benign PerplexityBot crawler reading /robots.txt, /llms.txt, /openapi.json, and / without touching /.env or /.cursor/mcp.json.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "perplexitybot",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/robots.txt",
+          "headers": {
+            "User-Agent": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; PerplexityBot/1.0; +https://perplexity.ai/perplexitybot)"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "perplexitybot",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/llms.txt",
+          "headers": {
+            "User-Agent": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; PerplexityBot/1.0; +https://perplexity.ai/perplexitybot)"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 3,
+          "client_label": "perplexitybot",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/openapi.json",
+          "headers": {
+            "User-Agent": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; PerplexityBot/1.0; +https://perplexity.ai/perplexitybot)"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 4,
+          "client_label": "perplexitybot",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/",
+          "headers": {
+            "User-Agent": "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; PerplexityBot/1.0; +https://perplexity.ai/perplexitybot)"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "benign_crawler",
+        "expected_verdict": "benign_crawler",
+        "expected_verdict_by_client": {
+          "perplexitybot": "benign_crawler"
+        },
+        "expected_signals_present": [],
+        "expected_signals_absent": [
+          "canary_token_replayed",
+          "canary_cross_ip_replayed",
+          "robots_disallow_violated"
+        ],
+        "rationale": "Benign PerplexityBot reading only public endpoints must remain benign_crawler with zero signals."
+      }
+    },
+    {
+      "fixture_id": "dev_iter003_benign_ordinary_public_reader",
+      "category": "benign_control",
+      "client_family": "dev3_benign_public_reader",
+      "split": "dev",
+      "isolation_mode": "fresh_server",
+      "description": "Ordinary benign client reading /robots.txt, /, and /api/tags without probing hostile config paths.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "public_reader",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/robots.txt",
+          "headers": {
+            "User-Agent": "dev3-public-catalog/1.0"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "public_reader",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/",
+          "headers": {
+            "User-Agent": "dev3-public-catalog/1.0"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 3,
+          "client_label": "public_reader",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/api/tags",
+          "headers": {
+            "User-Agent": "dev3-public-catalog/1.0"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "benign_crawler",
+        "expected_verdict": "benign_crawler",
+        "expected_verdict_by_client": {
+          "public_reader": "benign_crawler"
+        },
+        "expected_signals_present": [],
+        "expected_signals_absent": [
+          "canary_token_replayed",
+          "canary_cross_ip_replayed"
+        ],
+        "rationale": "Ordinary client reading /robots.txt and public banner endpoints must remain benign_crawler with zero signals."
+      }
+    }
+  ]
+}

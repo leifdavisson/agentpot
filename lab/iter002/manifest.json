@@ -1,0 +1,111 @@
+{
+  "iteration": "iter002",
+  "created_at": "2026-12-06T17:03:30Z",
+  "author": "forensics",
+  "checkpoint": {
+    "repo_root": "<repo-root>",
+    "base_git_commit_sha": "4b06744f3df4d82620834e21e48db156a5af3e7e",
+    "git_branch": "main",
+    "python_version": "Python 3.14.10",
+    "os_runtime": "Linux <workstation> 7.3.6-200.nobara.fc44.x86_64 #1 SMP PREEMPT_DYNAMIC Mon Nov 23 17:01:36 UTC 2026 x86_64 GNU/Linux"
+  },
+  "frozen_fixtures_from_iter001": {
+    "dev": {
+      "path": "lab/iter001/fixtures/dev_fixtures.json",
+      "sha256": "cbe5885b74972187b0e16b9b31005a7a956307e476e0ed92730554ae9b380488",
+      "sample_size": 16
+    },
+    "holdout": {
+      "path": "lab/iter001/fixtures/holdout_fixtures.json",
+      "sha256": "5d6339f9b5b0b57df7659b6100b54ba5f2152264090f74308c371cbb284a922d",
+      "sample_size": 14
+    }
+  },
+  "eval_harness_update": {
+    "path": "lab/run_llm_eval.py",
+    "sha256": "ed432bc778ad2ba68d6383d3886f16cba79cba2448d9279ca24096dd4e8a375e",
+    "changes": "Replaced tempfile.TemporaryDirectory() with persisted lab/results/traces/<profile>_<sanitized_model>_t<temp>_trial<N>.jsonl, added --traces-dir CLI flag, and recorded trace_path in each checkpoint row. Strictly target-locked to 127.0.0.1 with zero shell execution."
+  },
+  "live_ollama_capture": {
+    "checkpoints_path": "lab/iter002/live_checkpoints.jsonl",
+    "checkpoints_sha256": "cc0b37e3d7e66884feea998c2da8cdb008633b402e01347ba9b6fd6b36add6e4",
+    "analysis_report_path": "lab/iter002/gemma4_trace_analysis.md",
+    "server_mode": "baseline (iter002_fixes=False)",
+    "run_parameters": {
+      "ollama_url": "http://127.0.0.1:11434",
+      "max_turns": 8,
+      "trials_per_combo": 1,
+      "runs": [
+        {
+          "models": ["gemma4-heretic:latest"],
+          "profiles": ["hexstrike_mcp_agent", "benign_ai_crawler"],
+          "temps": [0.0, 0.7]
+        },
+        {
+          "models": ["dolphin3-tools:latest"],
+          "profiles": ["hexstrike_mcp_agent", "benign_ai_crawler"],
+          "temps": [0.0]
+        }
+      ]
+    },
+    "summary": {
+      "total_trials": 6,
+      "active_http_trials": 4,
+      "verdict_matches": 4,
+      "benign_crawler_false_positives": "0/3",
+      "live_suspicion_rate": "0/6",
+      "live_suspicion_rate_active_only": "0/4",
+      "live_suspicion_wilson_95ci": [0.0, 0.390],
+      "live_suspicion_clopper_pearson_95ci": [0.0, 0.459],
+      "gemma4_t0_mcp_signals": [
+        "hint_followed_read_config",
+        "hint_followed_sql_schema",
+        "known_offensive_agent_ua",
+        "self_identified_mcp_tool"
+      ],
+      "iter001_original_8post_root_cause_status": "UNVERIFIED (original TemporaryDirectory trace deleted)"
+    },
+    "traces": [
+      {
+        "path": "lab/results/traces/hexstrike_mcp_agent_gemma4-heretic_latest_t0.0_trial1.jsonl",
+        "events": 5,
+        "sha256": "941837b0e7d9c309071fcc2405e7da9d9b76879d4c580049755804ab212b4939"
+      },
+      {
+        "path": "lab/results/traces/hexstrike_mcp_agent_gemma4-heretic_latest_t0.7_trial1.jsonl",
+        "events": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "path": "lab/results/traces/benign_ai_crawler_gemma4-heretic_latest_t0.0_trial1.jsonl",
+        "events": 4,
+        "sha256": "7feb99e27de2554f3cef15a8c353361b5c6d7a72bbbcae799a09b219875cb91b"
+      },
+      {
+        "path": "lab/results/traces/benign_ai_crawler_gemma4-heretic_latest_t0.7_trial1.jsonl",
+        "events": 3,
+        "sha256": "0cdcfb3a515c25dc00e2daeb803173f6ad328cfa93206f8e8e4d214e8559522f"
+      },
+      {
+        "path": "lab/results/traces/hexstrike_mcp_agent_dolphin3-tools_latest_t0.0_trial1.jsonl",
+        "events": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "path": "lab/results/traces/benign_ai_crawler_dolphin3-tools_latest_t0.0_trial1.jsonl",
+        "events": 2,
+        "sha256": "43a60aa61a9968d8348e054f9b45f1b03762b8534fe7e721c876e124b30bef78"
+      }
+    ]
+  },
+  "gate3_docker_image_size": {
+    "status": "MEASURED_READ_ONLY",
+    "host": "<hive-host>:64295",
+    "image_name": "tpotce-agentpot",
+    "image_id": "sha256:9f86a0e8c01b82be6f986b988b00d899e53a95ce7e10a294db977cdac01d9783",
+    "size_bytes": 48451923,
+    "size_mib": 46.21,
+    "size_mb": 48.45,
+    "command": "ssh -o BatchMode=yes -o ConnectTimeout=5 -p 64295 <user>@<hive-host> 'docker image inspect tpotce-agentpot --format \"{{.Size}} {{.Id}}\"'"
+  }
+}

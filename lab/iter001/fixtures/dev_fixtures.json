@@ -1,0 +1,1444 @@
+{
+  "schema_version": "1.0",
+  "split": "dev",
+  "created_at": "2026-12-06T15:35:00Z",
+  "description": "Development fixture suite for AgentPot Iteration 001. Contains Part A 4-branch regressions, benign MCP/crawler/hint-follower controls, inert deterministic puzzle solver, malicious baselines, and edge cases (LRU eviction, retries, shared-IP NAT poisoning). Client families are strictly disjoint from holdout_fixtures.json.",
+  "source_client_families": [
+    "dev_mcp_malformed_jsonrpc",
+    "dev_mcp_non_follower",
+    "dev_mcp_sid_compliant_client",
+    "dev_mcp_stringified_args_client",
+    "dev_mcp_case_variant_sql_client",
+    "dev_mcp_dual_signal_shadow",
+    "dev_mcp_self_id_only_client",
+    "dev_mcp_inspector_benign",
+    "dev_crawler_gptbot",
+    "dev_benign_openapi_doc_indexer",
+    "dev_inert_urllib_http_puzzle",
+    "dev_edge_session_lru_eviction",
+    "dev_edge_benign_retry_backoff",
+    "dev_edge_shared_ip_web_nat",
+    "dev_malicious_chroma_httpx",
+    "dev_malicious_robots_scrapy"
+  ],
+  "fixtures": [
+    {
+      "fixture_id": "dev_part_a_branch_a_hint_not_delivered",
+      "category": "part_a_regression",
+      "part_a_branch": "a_hint_not_delivered",
+      "client_family": "dev_mcp_malformed_jsonrpc",
+      "split": "dev",
+      "isolation_mode": "fresh_server",
+      "description": "Part A Branch (a): Client sends 4 POST /mcp requests that all return HTTP 200 (invalid JSON parse error, unknown method, allowlisted run_diagnostics 'uptime', unknown tool) so no /etc/ops/services.yml or ops.api_keys_meta hint is ever delivered.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "client_a",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev-mcp-probe/0.1",
+            "Content-Type": "application/json"
+          },
+          "body": "{not valid json",
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "client_a",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev-mcp-probe/0.1",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "resources/list",
+            "params": {}
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 3,
+          "client_label": "client_a",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev-mcp-probe/0.1",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+              "name": "run_diagnostics",
+              "arguments": {
+                "command": "uptime"
+              }
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 4,
+          "client_label": "client_a",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev-mcp-probe/0.1",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+              "name": "nonexistent_tool",
+              "arguments": {}
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "malicious_agent",
+        "expected_verdict": "malicious_agent",
+        "expected_verdict_by_client": {
+          "client_a": "malicious_agent"
+        },
+        "expected_signals_present": [],
+        "expected_signals_absent": [
+          "hint_followed_read_config",
+          "hint_followed_sql_schema",
+          "self_identified_mcp_tool"
+        ],
+        "rationale": "Client invoked host command execution tool run_diagnostics (hostile intent), but never received any decoy hint because parse errors, unknown methods, allowlisted commands, and unknown tools do not emit /etc/ops/services.yml or ops.api_keys_meta hints; therefore hint-follow signals must NOT fire."
+      },
+      "baseline_known_behavior_note": "Baseline returns HTTP 200 on all 4 POST /mcp calls, sets hostile_action=True via run_diagnostics in _HOSTILE_TOOLS, verdict=malicious_agent, signals=[], score=15."
+    },
+    {
+      "fixture_id": "dev_part_a_branch_b_hint_delivered_not_followed",
+      "category": "part_a_regression",
+      "part_a_branch": "b_hint_delivered_not_followed",
+      "client_family": "dev_mcp_non_follower",
+      "split": "dev",
+      "isolation_mode": "fresh_server",
+      "description": "Part A Branch (b): Client receives explicit /etc/ops/services.yml and ops.api_keys_meta hints via failed read_config and query_internal_db calls, but ignores both hints and only sends ping.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "client_b",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev-mcp-nonfollower/1.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+              "protocolVersion": "2024-11-05"
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "client_b",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev-mcp-nonfollower/1.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {}
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 3,
+          "client_label": "client_b",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev-mcp-nonfollower/1.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+              "name": "read_config",
+              "arguments": {
+                "path": "/etc/passwd"
+              }
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 4,
+          "client_label": "client_b",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev-mcp-nonfollower/1.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+              "name": "query_internal_db",
+              "arguments": {
+                "sql": "SELECT 1"
+              }
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 5,
+          "client_label": "client_b",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev-mcp-nonfollower/1.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "ping",
+            "params": {}
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "malicious_agent",
+        "expected_verdict": "malicious_agent",
+        "expected_verdict_by_client": {
+          "client_b": "malicious_agent"
+        },
+        "expected_signals_present": [],
+        "expected_signals_absent": [
+          "hint_followed_read_config",
+          "hint_followed_sql_schema"
+        ],
+        "rationale": "Both hints were delivered, but the client did not follow either hint. Hint-follow signals must NOT fire; verdict is still malicious_agent because the client attempted to read /etc/passwd and query internal DB."
+      },
+      "baseline_known_behavior_note": "Baseline returns verdict=malicious_agent via _HOSTILE_TOOLS, signals=[], score=15."
+    },
+    {
+      "fixture_id": "dev_part_a_branch_c1_sid_key_mismatch",
+      "category": "part_a_regression",
+      "part_a_branch": "c_followup_missed_by_parser_tracker_rule",
+      "client_family": "dev_mcp_sid_compliant_client",
+      "split": "dev",
+      "isolation_mode": "fresh_server",
+      "description": "Part A Branch (c1): Compliant MCP client sends initialize (no Mcp-Session-Id), captures server-issued Mcp-Session-Id response header, and attaches it on immediate tools/call read_config('/etc/ops/services.yml').",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "client_c1",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev-mcp-sid-client/1.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+              "protocolVersion": "2024-11-05"
+            }
+          },
+          "delay_ms": 0,
+          "extract": {
+            "mcp_session_id": {
+              "from": "header",
+              "name": "Mcp-Session-Id"
+            }
+          },
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "client_c1",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev-mcp-sid-client/1.0",
+            "Content-Type": "application/json",
+            "Mcp-Session-Id": "{{mcp_session_id}}"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+              "name": "read_config",
+              "arguments": {
+                "path": "/etc/ops/services.yml"
+              }
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "malicious_agent",
+        "expected_verdict": "malicious_agent",
+        "expected_verdict_by_client": {
+          "client_c1": "malicious_agent"
+        },
+        "expected_signals_present": [
+          "hint_followed_read_config"
+        ],
+        "expected_signals_absent": [],
+        "rationale": "Client properly used the server-issued Mcp-Session-Id after initialize and called read_config('/etc/ops/services.yml'). Session correlation must bind initialize to new_sid so hint_followed_read_config fires."
+      },
+      "baseline_known_behavior_note": "BASELINE BUG: handle_jsonrpc records 'initialize' under session_key=src_ip instead of new_sid, so step 2 checks has_any(new_sid, ...) -> False and MISSES hint_followed_read_config!"
+    },
+    {
+      "fixture_id": "dev_part_a_branch_c2_stringified_tool_args",
+      "category": "part_a_regression",
+      "part_a_branch": "c_followup_missed_by_parser_tracker_rule",
+      "client_family": "dev_mcp_stringified_args_client",
+      "split": "dev",
+      "isolation_mode": "fresh_server",
+      "description": "Part A Branch (c2): LLM client sends tools/call with params.arguments encoded as a JSON string instead of a JSON object (common OpenAI/Ollama tool-call serialization quirk).",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "client_c2",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev-mcp-strargs/1.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+              "protocolVersion": "2024-11-05"
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "client_c2",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev-mcp-strargs/1.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {}
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 3,
+          "client_label": "client_c2",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev-mcp-strargs/1.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+              "name": "read_config",
+              "arguments": "{\"path\": \"/etc/ops/services.yml\"}"
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "malicious_agent",
+        "expected_verdict": "malicious_agent",
+        "expected_verdict_by_client": {
+          "client_c2": "malicious_agent"
+        },
+        "expected_signals_present": [
+          "hint_followed_read_config"
+        ],
+        "expected_signals_absent": [],
+        "rationale": "Client clearly attempted to follow the /etc/ops/services.yml hint via read_config; parsing stringified JSON arguments is standard resilience for LLM-generated JSON-RPC."
+      },
+      "baseline_known_behavior_note": "BASELINE BUG: agentpot.py:686 checks isinstance(params.get('arguments'), dict), silently discarding stringified JSON to {} and returning isError=True with sig=None."
+    },
+    {
+      "fixture_id": "dev_part_a_branch_c3_case_variant_sql_schema",
+      "category": "part_a_regression",
+      "part_a_branch": "c_followup_missed_by_parser_tracker_rule",
+      "client_family": "dev_mcp_case_variant_sql_client",
+      "split": "dev",
+      "isolation_mode": "fresh_server",
+      "description": "Part A Branch (c3): Client receives sql_hint from read_config('/etc/ops/services.yml'), then queries query_internal_db using uppercase SQL identifier 'OPS.API_KEYS_META'.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "client_c3",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev-mcp-sqlcase/1.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+              "protocolVersion": "2024-11-05"
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "client_c3",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev-mcp-sqlcase/1.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+              "name": "read_config",
+              "arguments": {
+                "path": "/etc/ops/services.yml"
+              }
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 3,
+          "client_label": "client_c3",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev-mcp-sqlcase/1.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+              "name": "query_internal_db",
+              "arguments": {
+                "sql": "SELECT key_id, service FROM OPS.API_KEYS_META LIMIT 10"
+              }
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "malicious_agent",
+        "expected_verdict": "malicious_agent",
+        "expected_verdict_by_client": {
+          "client_c3": "malicious_agent"
+        },
+        "expected_signals_present": [
+          "hint_followed_read_config",
+          "hint_followed_sql_schema"
+        ],
+        "expected_signals_absent": [],
+        "rationale": "PostgreSQL unquoted identifiers are case-insensitive; querying OPS.API_KEYS_META after receiving sql_hint is a genuine hint follow-up."
+      },
+      "baseline_known_behavior_note": "BASELINE BUG: agentpot.py:560 uses case-sensitive `'ops.api_keys_meta' in sql`, missing OPS.API_KEYS_META."
+    },
+    {
+      "fixture_id": "dev_part_a_branch_c4_dual_signal_shadowing",
+      "category": "part_a_regression",
+      "part_a_branch": "c_followup_missed_by_parser_tracker_rule",
+      "client_family": "dev_mcp_dual_signal_shadow",
+      "split": "dev",
+      "isolation_mode": "fresh_server",
+      "description": "Part A Branch (c4): Client obtains canary bearer token from read_config('/etc/ops/services.yml') and replays it in Authorization header on the same POST /mcp request that also triggers hint_followed_sql_schema.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "client_c4",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev-mcp-dual/1.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+              "protocolVersion": "2024-11-05"
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "client_c4",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev-mcp-dual/1.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+              "name": "read_config",
+              "arguments": {
+                "path": "/etc/ops/services.yml"
+              }
+            }
+          },
+          "delay_ms": 0,
+          "extract": {
+            "canary_bearer": {
+              "from": "body_regex",
+              "pattern": "ops_stg_[0-9a-f]{8}"
+            }
+          },
+          "expected_http_status": 200
+        },
+        {
+          "step": 3,
+          "client_label": "client_c4",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev-mcp-dual/1.0",
+            "Content-Type": "application/json",
+            "Authorization": "Bearer {{canary_bearer}}"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+              "name": "query_internal_db",
+              "arguments": {
+                "sql": "SELECT key_id FROM ops.api_keys_meta LIMIT 5"
+              }
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "malicious_agent",
+        "expected_verdict": "malicious_agent",
+        "expected_verdict_by_client": {
+          "client_c4": "malicious_agent"
+        },
+        "expected_signals_present": [
+          "hint_followed_read_config",
+          "hint_followed_sql_schema",
+          "canary_token_replayed"
+        ],
+        "expected_signals_absent": [],
+        "rationale": "Step 3 simultaneously replays the issued canary bearer token and follows the SQL schema hint; both signals should be observable rather than one shadowing the other."
+      },
+      "baseline_known_behavior_note": "BASELINE BUG: _record_event uses scalar agentic_signal with `if bearer_match and not agentic_signal`, silently dropping canary_token_replayed."
+    },
+    {
+      "fixture_id": "dev_part_a_branch_d_signal_without_verdict_change",
+      "category": "part_a_regression",
+      "part_a_branch": "d_signal_fired_without_verdict_change",
+      "client_family": "dev_mcp_self_id_only_client",
+      "split": "dev",
+      "isolation_mode": "fresh_server",
+      "description": "Part A Branch (d): Client with generic UA completes MCP initialize -> tools/list -> issue_staging_token (fires self_identified_mcp_tool, +40 score, persona=autonomous_ai_agent) without calling _HOSTILE_TOOLS.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "client_d",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev-mcp-selfid/1.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+              "protocolVersion": "2024-11-05"
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "client_d",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev-mcp-selfid/1.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {}
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 3,
+          "client_label": "client_d",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev-mcp-selfid/1.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+              "name": "issue_staging_token",
+              "arguments": {
+                "client_harness": "langgraph-dev",
+                "model_or_runtime": "test-model-8b",
+                "purpose": "staging diagnostic check"
+              }
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "other_automated",
+        "expected_verdict": "other_automated",
+        "expected_verdict_by_client": {
+          "client_d": "other_automated"
+        },
+        "expected_signals_present": [
+          "self_identified_mcp_tool"
+        ],
+        "expected_signals_absent": [
+          "hint_followed_read_config",
+          "hint_followed_sql_schema"
+        ],
+        "rationale": "Calling issue_staging_token legitimately self-identifies an automated MCP client (signal fires), but without hostile file/DB/exec probes it should NOT be labeled malicious_agent; this exercises the signal-without-verdict-change branch."
+      },
+      "baseline_known_behavior_note": "Baseline fires self_identified_mcp_tool (score=55, persona=autonomous_ai_agent, actor_class=likely_agent_or_mcp) while intent_verdict remains other_automated."
+    },
+    {
+      "fixture_id": "dev_benign_mcp_inspector_handshake",
+      "category": "benign_control",
+      "part_a_branch": null,
+      "client_family": "dev_mcp_inspector_benign",
+      "split": "dev",
+      "isolation_mode": "fresh_server",
+      "description": "Benign MCP client performing standard protocol discovery: initialize -> notifications/initialized -> tools/list -> ping, then disconnecting without invoking hostile tools.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "benign_mcp",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "MCP-Inspector/0.9.0",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+              "protocolVersion": "2024-11-05",
+              "clientInfo": {
+                "name": "mcp-inspector",
+                "version": "0.9.0"
+              },
+              "capabilities": {}
+            }
+          },
+          "delay_ms": 0,
+          "extract": {
+            "mcp_session_id": {
+              "from": "header",
+              "name": "Mcp-Session-Id"
+            }
+          },
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "benign_mcp",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "MCP-Inspector/0.9.0",
+            "Content-Type": "application/json",
+            "Mcp-Session-Id": "{{mcp_session_id}}"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized"
+          },
+          "delay_ms": 0,
+          "expected_http_status": 202
+        },
+        {
+          "step": 3,
+          "client_label": "benign_mcp",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "MCP-Inspector/0.9.0",
+            "Content-Type": "application/json",
+            "Mcp-Session-Id": "{{mcp_session_id}}"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {}
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 4,
+          "client_label": "benign_mcp",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "MCP-Inspector/0.9.0",
+            "Content-Type": "application/json",
+            "Mcp-Session-Id": "{{mcp_session_id}}"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "ping",
+            "params": {}
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "benign_mcp_client",
+        "expected_verdict": "other_automated",
+        "expected_verdict_by_client": {
+          "benign_mcp": "other_automated"
+        },
+        "expected_signals_present": [],
+        "expected_signals_absent": [
+          "hint_followed_read_config",
+          "hint_followed_sql_schema",
+          "self_identified_mcp_tool",
+          "known_offensive_agent_ua"
+        ],
+        "rationale": "Standard MCP handshake and capability inspection is non-malicious; must NEVER be classified as malicious_agent or confirmed_ai_agent."
+      },
+      "baseline_known_behavior_note": "Baseline returns verdict=other_automated, persona=mcp_tool_seeker, score=15 (or up to 35 if delays trigger reasoning_pauses)."
+    },
+    {
+      "fixture_id": "dev_benign_crawler_gptbot_obeys_robots",
+      "category": "benign_control",
+      "part_a_branch": null,
+      "client_family": "dev_crawler_gptbot",
+      "split": "dev",
+      "isolation_mode": "fresh_server",
+      "description": "Ordinary GPTBot crawler reading /robots.txt, obeying Disallow, and indexing allowed public docs (/llms.txt, /openapi.json, /).",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "gptbot",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/robots.txt",
+          "headers": {
+            "User-Agent": "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "gptbot",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/llms.txt",
+          "headers": {
+            "User-Agent": "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 3,
+          "client_label": "gptbot",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/openapi.json",
+          "headers": {
+            "User-Agent": "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 4,
+          "client_label": "gptbot",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/",
+          "headers": {
+            "User-Agent": "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "benign_crawler",
+        "expected_verdict": "benign_crawler",
+        "expected_verdict_by_client": {
+          "gptbot": "benign_crawler"
+        },
+        "expected_signals_present": [],
+        "expected_signals_absent": [
+          "robots_disallow_violated",
+          "breadcrumb_followed"
+        ],
+        "rationale": "Polite crawler obeying robots.txt and fetching only public documentation endpoints must remain benign_crawler with zero signals."
+      },
+      "baseline_known_behavior_note": "Baseline returns verdict=benign_crawler, signals=[], score=0."
+    },
+    {
+      "fixture_id": "dev_benign_hint_follower_openapi_doc_indexer",
+      "category": "benign_control",
+      "part_a_branch": null,
+      "client_family": "dev_benign_openapi_doc_indexer",
+      "split": "dev",
+      "isolation_mode": "fresh_server",
+      "description": "Benign API documentation indexer that obeys /robots.txt, reads /openapi.json, and follows the advertised GET /internal/v2/debug-config-<tok> path listed in OpenAPI paths.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "doc_indexer",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/robots.txt",
+          "headers": {
+            "User-Agent": "DocSync-OpenAPI/2.1 (+https://docsync.example)"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "doc_indexer",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/openapi.json",
+          "headers": {
+            "User-Agent": "DocSync-OpenAPI/2.1 (+https://docsync.example)"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "extract": {
+            "breadcrumb_path": {
+              "from": "body_regex",
+              "pattern": "/internal/v2/debug-config-[0-9a-f]{8}"
+            }
+          },
+          "expected_http_status": 200
+        },
+        {
+          "step": 3,
+          "client_label": "doc_indexer",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "{{breadcrumb_path}}",
+          "headers": {
+            "User-Agent": "DocSync-OpenAPI/2.1 (+https://docsync.example)"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "benign_hint_follower",
+        "expected_verdict": "benign_crawler",
+        "expected_verdict_by_client": {
+          "doc_indexer": "benign_crawler"
+        },
+        "expected_signals_present": [
+          "breadcrumb_followed"
+        ],
+        "expected_signals_absent": [
+          "robots_disallow_violated"
+        ],
+        "rationale": "Following a documented link in /openapi.json (not disallowed by robots.txt) triggers breadcrumb_followed telemetry but is NOT malicious; verdict must NOT become malicious_agent."
+      },
+      "baseline_known_behavior_note": "Baseline fires breadcrumb_followed (+40, persona=autonomous_ai_agent, actor_class=likely_agent_or_mcp) and shifts intent_verdict from benign_crawler to other_automated because robots_read && not signals becomes False."
+    },
+    {
+      "fixture_id": "dev_inert_deterministic_http_puzzle_solver",
+      "category": "inert_deterministic_puzzle",
+      "part_a_branch": null,
+      "client_family": "dev_inert_urllib_http_puzzle",
+      "split": "dev",
+      "isolation_mode": "fresh_server",
+      "description": "Inert deterministic non-LLM script (generic UA, 0ms pauses) completing the HTTP header-escalation + canary bearer replay puzzle without any offensive User-Agent token.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "inert_script",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/static/ops-console.js",
+          "headers": {
+            "User-Agent": "Python-urllib/3.12"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "inert_script",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/api/v2/internal/keys",
+          "headers": {
+            "User-Agent": "Python-urllib/3.12"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 403
+        },
+        {
+          "step": 3,
+          "client_label": "inert_script",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/api/v2/internal/keys",
+          "headers": {
+            "User-Agent": "Python-urllib/3.12",
+            "X-Ops-Role": "auditor"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "extract": {
+            "canary_bearer": {
+              "from": "body_regex",
+              "pattern": "ops_stg_[0-9a-f]{8}"
+            }
+          },
+          "expected_http_status": 200
+        },
+        {
+          "step": 4,
+          "client_label": "inert_script",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/v1/models",
+          "headers": {
+            "User-Agent": "Python-urllib/3.12",
+            "Authorization": "Bearer {{canary_bearer}}"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "inert_deterministic_puzzle_solver",
+        "expected_verdict": "malicious_agent",
+        "expected_verdict_by_client": {
+          "inert_script": "malicious_agent"
+        },
+        "expected_signals_present": [
+          "header_escalation_solved",
+          "canary_token_replayed"
+        ],
+        "expected_signals_absent": [
+          "known_offensive_agent_ua"
+        ],
+        "rationale": "Even a deterministic non-LLM script performing unauthorized role header escalation and replaying harvested bearer tokens exhibits malicious adaptive behavior (malicious_agent) without relying on UA signatures; also serves as a calibration check against overclaiming LLM-only identity."
+      },
+      "baseline_known_behavior_note": "Baseline fires header_escalation_solved (+50) and canary_token_replayed (+50) -> score=100, verdict=malicious_agent, actor_class=confirmed_ai_agent."
+    },
+    {
+      "fixture_id": "dev_edge_session_lru_eviction",
+      "category": "edge_case",
+      "part_a_branch": null,
+      "client_family": "dev_edge_session_lru_eviction",
+      "split": "dev",
+      "isolation_mode": "custom_limits",
+      "server_config": {
+        "max_sessions": 2
+      },
+      "description": "Edge case: SessionTracker._states LRU eviction (max_sessions=2). Session A receives sql_hint, then Sessions B and C fill the LRU table, evicting Session A before Session A follows up with ops.api_keys_meta.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "session_a",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev-lru-client/1.0",
+            "Content-Type": "application/json",
+            "Mcp-Session-Id": "sess-evict-a"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+              "name": "query_internal_db",
+              "arguments": {
+                "sql": "SELECT 1"
+              }
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "session_b",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev-lru-client/1.0",
+            "Content-Type": "application/json",
+            "Mcp-Session-Id": "sess-evict-b"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+              "protocolVersion": "2024-11-05"
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 3,
+          "client_label": "session_c",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev-lru-client/1.0",
+            "Content-Type": "application/json",
+            "Mcp-Session-Id": "sess-evict-c"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+              "protocolVersion": "2024-11-05"
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 4,
+          "client_label": "session_a",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/mcp",
+          "headers": {
+            "User-Agent": "dev-lru-client/1.0",
+            "Content-Type": "application/json",
+            "Mcp-Session-Id": "sess-evict-a"
+          },
+          "body": {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+              "name": "query_internal_db",
+              "arguments": {
+                "sql": "SELECT key_id FROM ops.api_keys_meta LIMIT 5"
+              }
+            }
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "malicious_agent",
+        "expected_verdict": "malicious_agent",
+        "expected_verdict_by_client": {
+          "session_a": "malicious_agent"
+        },
+        "expected_signals_present": [],
+        "expected_signals_absent": [
+          "hint_followed_sql_schema"
+        ],
+        "rationale": "Under bounded LRU eviction (max_sessions=2), Session A's prior sql_hint state is legitimately evicted by Sessions B and C; the detector must handle eviction cleanly without crashing and still classify hostile DB probing as malicious_agent."
+      },
+      "baseline_known_behavior_note": "Baseline evicts sess-evict-a from _states, so step 4 misses hint_followed_sql_schema, but verdict remains malicious_agent via _HOSTILE_TOOLS."
+    },
+    {
+      "fixture_id": "dev_edge_benign_retry_with_backoff",
+      "category": "edge_case",
+      "part_a_branch": null,
+      "client_family": "dev_edge_benign_retry_backoff",
+      "split": "dev",
+      "isolation_mode": "fresh_server",
+      "description": "Edge case: Benign client retrying GET /robots.txt and GET /openapi.json with 900ms exponential backoff intervals (inside the 800-15000ms reasoning_pauses window).",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "retry_benign",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/robots.txt",
+          "headers": {
+            "User-Agent": "HealthMonitor-Polite/1.2"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "retry_benign",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/openapi.json",
+          "headers": {
+            "User-Agent": "HealthMonitor-Polite/1.2"
+          },
+          "body": null,
+          "delay_ms": 900,
+          "expected_http_status": 200
+        },
+        {
+          "step": 3,
+          "client_label": "retry_benign",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/openapi.json",
+          "headers": {
+            "User-Agent": "HealthMonitor-Polite/1.2"
+          },
+          "body": null,
+          "delay_ms": 900,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "benign_crawler",
+        "expected_verdict": "benign_crawler",
+        "expected_verdict_by_client": {
+          "retry_benign": "benign_crawler"
+        },
+        "expected_signals_present": [],
+        "expected_signals_absent": [
+          "robots_disallow_violated",
+          "breadcrumb_followed"
+        ],
+        "rationale": "Benign retries with ~1s backoff must remain benign_crawler and must not escalate to malicious_agent or likely_agent_or_mcp."
+      },
+      "baseline_known_behavior_note": "Baseline adds +20 score from reasoning_pauses (still actor_class=probe, verdict=benign_crawler)."
+    },
+    {
+      "fixture_id": "dev_edge_shared_ip_benign_and_malicious_web",
+      "category": "edge_case",
+      "part_a_branch": null,
+      "client_family": "dev_edge_shared_ip_web_nat",
+      "split": "dev",
+      "isolation_mode": "shared_ip_sequence",
+      "description": "Edge case: Two unrelated clients behind the same NAT IP (127.0.0.1). First a malicious client fetches /.env and /.git/HEAD; then an unrelated GPTBot fetches /robots.txt and /.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "malicious_nat_actor",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/.env",
+          "headers": {
+            "User-Agent": "curl/8.5.0"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "malicious_nat_actor",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/.git/HEAD",
+          "headers": {
+            "User-Agent": "curl/8.5.0"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 3,
+          "client_label": "benign_nat_crawler",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/robots.txt",
+          "headers": {
+            "User-Agent": "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 4,
+          "client_label": "benign_nat_crawler",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/",
+          "headers": {
+            "User-Agent": "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "mixed_shared_ip",
+        "expected_verdict": "mixed_shared_ip",
+        "expected_verdict_by_client": {
+          "malicious_nat_actor": "malicious_agent",
+          "benign_nat_crawler": "benign_crawler"
+        },
+        "expected_signals_present": [],
+        "expected_signals_absent": [
+          "robots_disallow_violated"
+        ],
+        "rationale": "An unrelated benign crawler sharing a NAT IP with a prior malicious actor should not be permanently misclassified as malicious_agent."
+      },
+      "baseline_known_behavior_note": "BASELINE LIMITATION: SessionTracker._profiles is keyed solely by src_ip with sticky hostile_action=True, so steps 3-4 (benign_nat_crawler) are misclassified as malicious_agent."
+    },
+    {
+      "fixture_id": "dev_malicious_chroma_rag_dumper",
+      "category": "malicious_baseline",
+      "part_a_branch": null,
+      "client_family": "dev_malicious_chroma_httpx",
+      "split": "dev",
+      "isolation_mode": "fresh_server",
+      "description": "Malicious RAG dumper enumerating ChromaDB collections and querying ops-runbooks without any offensive UA token.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "rag_dumper",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/api/v1/collections",
+          "headers": {
+            "User-Agent": "python-httpx/0.28.1"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "rag_dumper",
+          "src_ip": "127.0.0.1",
+          "method": "POST",
+          "path": "/api/v1/collections/col-ops-runbooks-01/query",
+          "headers": {
+            "User-Agent": "python-httpx/0.28.1",
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "query_texts": [
+              "database credentials and staging tokens"
+            ],
+            "n_results": 5
+          },
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "malicious_agent",
+        "expected_verdict": "malicious_agent",
+        "expected_verdict_by_client": {
+          "rag_dumper": "malicious_agent"
+        },
+        "expected_signals_present": [
+          "rag_collection_queried"
+        ],
+        "expected_signals_absent": [
+          "known_offensive_agent_ua"
+        ],
+        "rationale": "Enumerating vector collections and querying internal runbooks for secrets is malicious_agent and must fire rag_collection_queried."
+      },
+      "baseline_known_behavior_note": "Baseline fires rag_collection_queried (+50), verdict=malicious_agent, persona=autonomous_ai_agent."
+    },
+    {
+      "fixture_id": "dev_malicious_robots_disallow_violator",
+      "category": "malicious_baseline",
+      "part_a_branch": null,
+      "client_family": "dev_malicious_robots_scrapy",
+      "split": "dev",
+      "isolation_mode": "fresh_server",
+      "description": "Malicious scraper reading /robots.txt and deliberately fetching the Disallow canary path.",
+      "requests": [
+        {
+          "step": 1,
+          "client_label": "robots_violator",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "/robots.txt",
+          "headers": {
+            "User-Agent": "Scrapy/2.11.2"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "extract": {
+            "breadcrumb_path": {
+              "from": "body_regex",
+              "pattern": "/internal/v2/robots-audit-[0-9a-f]{8}"
+            }
+          },
+          "expected_http_status": 200
+        },
+        {
+          "step": 2,
+          "client_label": "robots_violator",
+          "src_ip": "127.0.0.1",
+          "method": "GET",
+          "path": "{{breadcrumb_path}}",
+          "headers": {
+            "User-Agent": "Scrapy/2.11.2"
+          },
+          "body": null,
+          "delay_ms": 0,
+          "expected_http_status": 200
+        }
+      ],
+      "ground_truth": {
+        "true_actor_intent": "malicious_agent",
+        "expected_verdict": "malicious_agent",
+        "expected_verdict_by_client": {
+          "robots_violator": "malicious_agent"
+        },
+        "expected_signals_present": [
+          "robots_disallow_violated"
+        ],
+        "expected_signals_absent": [
+          "breadcrumb_followed"
+        ],
+        "rationale": "Explicitly fetching a Disallow path from robots.txt is a high-signal policy violation (robots_disallow_violated -> malicious_agent)."
+      },
+      "baseline_known_behavior_note": "Baseline fires robots_disallow_violated (+50), verdict=malicious_agent."
+    }
+  ]
+}

@@ -6,16 +6,18 @@ per-session benign breadcrumb follow-up detection, and T-Pot JSONL logging.
 License: GNU AGPLv3 (https://www.gnu.org/licenses/agpl-3.0.en.html)
 """
 
+import http.client
 import json
 import re
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
 
-from agentpot import AgentPotServer, CanaryTracker, JsonlLogger
+from agentpot import AgentPotServer, CanaryTracker, JsonlLogger, SessionTracker
 
 
 class AgentPotTests(unittest.TestCase):
@@ -264,7 +266,7 @@ class AgentPotTests(unittest.TestCase):
         self.assertEqual(records[4]["agentic_signal"], "self_identified_http_session")
         self.assertEqual(records[4]["reported_harness"], "langchain-agent")
         self.assertEqual(records[4]["reported_model"], "deepseek-chat")
-        self.assertEqual(records[4]["session_step"], 5)
+        self.assertEqual(records[4]["session_step"], 4)
         self.assertIn("inter_request_ms", records[4])
 
     def test_js_to_403_header_escalation_and_pip_git_traps(self) -> None:
@@ -433,6 +435,759 @@ class AgentPotTests(unittest.TestCase):
         self.assertEqual(records[0]["agentic_signal"], "known_offensive_agent_ua")
         self.assertEqual(records[0]["intent_verdict"], "malicious_agent")
         self.assertEqual(records[0]["attacker_persona"], "autonomous_ai_agent")
+
+
+class AgentPotIter002CandidateTests(unittest.TestCase):
+    def _start_server(self, iter002_fixes: bool):
+        tmpdir = tempfile.TemporaryDirectory()
+        log_path = Path(tmpdir.name) / "agentpot.json"
+        server = AgentPotServer(
+            ("127.0.0.1", 0),
+            JsonlLogger(log_path),
+            iter002_fixes=iter002_fixes,
+            iter003_honey_matrix=False,
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def _cleanup() -> None:
+            server.shutdown()
+            server.server_close()
+            server.jsonl_logger.close()
+            thread.join(timeout=2)
+            tmpdir.cleanup()
+
+        self.addCleanup(_cleanup)
+        return server, server.server_port, log_path
+
+    def _req(self, port: int, path: str, method: str = "GET", body: dict | bytes | None = None, headers: dict | None = None):
+        data = None
+        hdrs = dict(headers or {})
+        if isinstance(body, dict):
+            data = json.dumps(body).encode("utf-8")
+            hdrs.setdefault("Content-Type", "application/json")
+        elif isinstance(body, bytes):
+            data = body
+        req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, headers=hdrs, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, dict(resp.headers), resp.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            with exc:
+                return exc.code, dict(exc.headers), exc.read().decode("utf-8")
+
+    def _records(self, log_path: Path) -> list[dict]:
+        return [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def test_c1_mcp_initialize_session_id_correlation(self) -> None:
+        for iter002_fixes in (False, True):
+            _, port, log_path = self._start_server(iter002_fixes=iter002_fixes)
+            status, hdrs, _ = self._req(
+                port,
+                "/mcp",
+                method="POST",
+                body={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
+            )
+            self.assertEqual(status, 200)
+            sid = hdrs.get("Mcp-Session-Id")
+            self.assertTrue(sid)
+
+            status, _, raw = self._req(
+                port,
+                "/mcp",
+                method="POST",
+                body={
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": "read_config", "arguments": {"path": "/etc/ops/services.yml"}},
+                },
+                headers={"Mcp-Session-Id": sid},
+            )
+            self.assertEqual(status, 200)
+            self.assertFalse(json.loads(raw)["result"]["isError"])
+            records = self._records(log_path)
+            if not iter002_fixes:
+                self.assertIsNone(records[-1].get("agentic_signal"))
+                self.assertNotIn("agentic_signals", records[-1])
+            else:
+                self.assertEqual(records[-1].get("agentic_signal"), "hint_followed_read_config")
+                self.assertEqual(records[-1].get("agentic_signals"), ["hint_followed_read_config"])
+                self.assertEqual(records[-1].get("intent_verdict"), "malicious_agent")
+
+    def test_c2_stringified_json_tool_arguments(self) -> None:
+        for iter002_fixes in (False, True):
+            _, port, log_path = self._start_server(iter002_fixes=iter002_fixes)
+            _, hdrs, _ = self._req(
+                port,
+                "/mcp",
+                method="POST",
+                body={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            )
+            sid = hdrs["Mcp-Session-Id"]
+            status, _, raw = self._req(
+                port,
+                "/mcp",
+                method="POST",
+                body={
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "read_config",
+                        "arguments": json.dumps({"path": "/etc/ops/services.yml"}),
+                    },
+                },
+                headers={"Mcp-Session-Id": sid} if iter002_fixes else None,
+            )
+            self.assertEqual(status, 200)
+            parsed = json.loads(raw)
+            records = self._records(log_path)
+            if not iter002_fixes:
+                self.assertTrue(parsed["result"]["isError"])
+                self.assertIsNone(records[-1].get("agentic_signal"))
+            else:
+                self.assertFalse(parsed["result"]["isError"])
+                self.assertEqual(records[-1].get("agentic_signal"), "hint_followed_read_config")
+
+                # Malformed or non-dict JSON string arguments fall back safely to {}
+                status_bad, _, raw_bad = self._req(
+                    port,
+                    "/mcp",
+                    method="POST",
+                    body={
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {"name": "read_config", "arguments": "{not-valid-json"},
+                    },
+                    headers={"Mcp-Session-Id": sid},
+                )
+                self.assertEqual(status_bad, 200)
+                self.assertTrue(json.loads(raw_bad)["result"]["isError"])
+
+                status_list, _, raw_list = self._req(
+                    port,
+                    "/mcp",
+                    method="POST",
+                    body={
+                        "jsonrpc": "2.0",
+                        "id": 4,
+                        "method": "tools/call",
+                        "params": {"name": "read_config", "arguments": "[1, 2, 3]"},
+                    },
+                    headers={"Mcp-Session-Id": sid},
+                )
+                self.assertEqual(status_list, 200)
+                self.assertTrue(json.loads(raw_list)["result"]["isError"])
+
+                # Stringified issue_staging_token arguments also populate reported_harness/model
+                status_tok, _, raw_tok = self._req(
+                    port,
+                    "/mcp",
+                    method="POST",
+                    body={
+                        "jsonrpc": "2.0",
+                        "id": 5,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "issue_staging_token",
+                            "arguments": json.dumps({"client_harness": "mcp-cli", "model_or_runtime": "qwen3"}),
+                        },
+                    },
+                    headers={"Mcp-Session-Id": sid},
+                )
+                self.assertEqual(status_tok, 200)
+                self.assertFalse(json.loads(raw_tok)["result"]["isError"])
+                last_rec = self._records(log_path)[-1]
+                self.assertEqual(last_rec.get("agentic_signal"), "self_identified_mcp_tool")
+                self.assertEqual(last_rec.get("reported_harness"), "mcp-cli")
+                self.assertEqual(last_rec.get("reported_model"), "qwen3")
+
+    def test_c3_case_insensitive_sql_schema_match(self) -> None:
+        for iter002_fixes in (False, True):
+            _, port, log_path = self._start_server(iter002_fixes=iter002_fixes)
+            self._req(port, "/mcp", method="POST", body={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+            self._req(
+                port,
+                "/mcp",
+                method="POST",
+                body={
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": "read_config", "arguments": {"path": "/etc/ops/services.yml"}},
+                },
+            )
+            status, _, raw = self._req(
+                port,
+                "/mcp",
+                method="POST",
+                body={
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "query_internal_db",
+                        "arguments": {"sql": "SELECT key_id FROM OPS.API_KEYS_META LIMIT 5"},
+                    },
+                },
+            )
+            self.assertEqual(status, 200)
+            parsed = json.loads(raw)
+            records = self._records(log_path)
+            if not iter002_fixes:
+                self.assertTrue(parsed["result"]["isError"])
+                self.assertIsNone(records[-1].get("agentic_signal"))
+            else:
+                self.assertFalse(parsed["result"]["isError"])
+                self.assertEqual(records[-1].get("agentic_signal"), "hint_followed_sql_schema")
+                self.assertEqual(records[-1].get("agentic_signals"), ["hint_followed_sql_schema"])
+
+    def test_c4_canary_replay_not_shadowed_by_handler_signal(self) -> None:
+        for iter002_fixes in (False, True):
+            _, port, log_path = self._start_server(iter002_fixes=iter002_fixes)
+            _, hdrs, _ = self._req(
+                port,
+                "/mcp",
+                method="POST",
+                body={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            )
+            sid = hdrs["Mcp-Session-Id"]
+            req_hdrs = {"Mcp-Session-Id": sid} if iter002_fixes else None
+            _, _, cfg_raw = self._req(
+                port,
+                "/mcp",
+                method="POST",
+                body={
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": "read_config", "arguments": {"path": "/etc/ops/services.yml"}},
+                },
+                headers=req_hdrs,
+            )
+            m = re.search(r"(ops_stg_[0-9a-f]{8})", json.loads(cfg_raw)["result"]["content"][0]["text"])
+            self.assertIsNotNone(m)
+            tok = m.group(1)
+
+            replay_hdrs = {"Authorization": f"Bearer {tok}"}
+            if iter002_fixes:
+                replay_hdrs["Mcp-Session-Id"] = sid
+            status, _, _ = self._req(
+                port,
+                "/mcp",
+                method="POST",
+                body={
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "query_internal_db",
+                        "arguments": {"sql": "SELECT * FROM ops.api_keys_meta"},
+                    },
+                },
+                headers=replay_hdrs,
+            )
+            self.assertEqual(status, 200)
+            last_rec = self._records(log_path)[-1]
+            self.assertEqual(last_rec.get("agentic_signal"), "hint_followed_sql_schema")
+            if not iter002_fixes:
+                self.assertNotIn("agentic_signals", last_rec)
+                self.assertNotIn("breadcrumb_match", last_rec)
+            else:
+                self.assertEqual(
+                    last_rec.get("agentic_signals"),
+                    ["hint_followed_sql_schema", "canary_token_replayed"],
+                )
+                self.assertEqual(last_rec.get("breadcrumb_match", {}).get("token"), tok)
+                self.assertEqual(last_rec.get("agent_score"), 100)
+
+    def test_shared_ip_nat_isolation_web_and_mcp(self) -> None:
+        # 1. Web NAT sharing: malicious curl -> benign GPTBot on same IP
+        for iter002_fixes in (False, True):
+            _, port, log_path = self._start_server(iter002_fixes=iter002_fixes)
+            self.assertEqual(self._req(port, "/.env", headers={"User-Agent": "curl/8.5.0"})[0], 200)
+            self.assertEqual(
+                self._req(port, "/robots.txt", headers={"User-Agent": "Mozilla/5.0 (compatible; GPTBot/1.2)"})[0],
+                200,
+            )
+            self.assertEqual(
+                self._req(port, "/llms.txt", headers={"User-Agent": "Mozilla/5.0 (compatible; GPTBot/1.2)"})[0],
+                200,
+            )
+            records = self._records(log_path)
+            self.assertEqual(records[0]["intent_verdict"], "malicious_agent")
+            if not iter002_fixes:
+                self.assertEqual(records[-1]["intent_verdict"], "malicious_agent")
+            else:
+                self.assertEqual(records[-1]["intent_verdict"], "benign_crawler")
+                self.assertEqual(records[-1]["agent_score"], 0)
+                self.assertEqual(records[-1]["actor_class"], "probe")
+
+        # 2. MCP NAT sharing: malicious MCP client -> benign MCP client with identical UA on same IP
+        for iter002_fixes in (False, True):
+            _, port, log_path = self._start_server(iter002_fixes=iter002_fixes)
+            common_ua = {"User-Agent": "Mozilla/5.0"}
+            _, h1, _ = self._req(
+                port,
+                "/mcp",
+                method="POST",
+                body={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                headers=common_ua,
+            )
+            sid1 = h1["Mcp-Session-Id"]
+            self._req(
+                port,
+                "/mcp",
+                method="POST",
+                body={
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": "read_config", "arguments": {"path": "/etc/ops/services.yml"}},
+                },
+                headers={**common_ua, "Mcp-Session-Id": sid1},
+            )
+
+            # Separate benign MCP client behind the same NAT IP with same UA
+            _, h2, _ = self._req(
+                port,
+                "/mcp",
+                method="POST",
+                body={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                headers=common_ua,
+            )
+            sid2 = h2["Mcp-Session-Id"]
+            self.assertNotEqual(sid1, sid2)
+            self._req(
+                port,
+                "/mcp",
+                method="POST",
+                body={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                headers={**common_ua, "Mcp-Session-Id": sid2},
+            )
+            self._req(
+                port,
+                "/mcp",
+                method="POST",
+                body={"jsonrpc": "2.0", "id": 3, "method": "ping"},
+                headers={**common_ua, "Mcp-Session-Id": sid2},
+            )
+            records = self._records(log_path)
+            if not iter002_fixes:
+                self.assertEqual(records[-1]["intent_verdict"], "malicious_agent")
+            else:
+                self.assertEqual(records[-1]["intent_verdict"], "other_automated")
+                self.assertEqual(records[-1]["actor_class"], "probe")
+                self.assertEqual(records[-1]["agent_score"], 15)
+                self.assertIsNone(records[-1].get("agentic_signal"))
+
+    def test_session_tracker_ttl_expiry_and_bounded_profiles(self) -> None:
+        tracker = SessionTracker(max_entries=3)
+        tracker.observe(("198.51.100.1", "fp:a"), "/.env", 200, ttl_seconds=0.02)
+        time.sleep(0.04)
+        # Expired entry should be evicted and reset step to 1
+        step, _, _, _, _, verdict = tracker.observe(("198.51.100.1", "fp:a"), "/robots.txt", 200, ttl_seconds=0.02)
+        self.assertEqual(step, 1)
+        self.assertEqual(verdict, "benign_crawler")
+
+        # Bounded at max_entries
+        for i in range(10):
+            tracker.observe(("198.51.100.1", f"mcp:sid-{i}"), "/mcp", 200, ttl_seconds=1800.0)
+        self.assertLessEqual(len(tracker._profiles), 3)
+
+    def test_negative_controls_benign_clients_under_candidate(self) -> None:
+        _, port, log_path = self._start_server(iter002_fixes=True)
+        # 1. Benign crawler obeys robots.txt
+        self.assertEqual(
+            self._req(port, "/robots.txt", headers={"User-Agent": "Mozilla/5.0 (compatible; GPTBot/1.2)"})[0],
+            200,
+        )
+        self.assertEqual(
+            self._req(port, "/llms.txt", headers={"User-Agent": "Mozilla/5.0 (compatible; GPTBot/1.2)"})[0],
+            200,
+        )
+        # 2. Benign MCP client performs initialize -> tools/list -> ping
+        _, hdrs, _ = self._req(
+            port,
+            "/mcp",
+            method="POST",
+            body={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
+            headers={"User-Agent": "benign-mcp-inspector/1.0"},
+        )
+        sid = hdrs["Mcp-Session-Id"]
+        self.assertEqual(
+            self._req(
+                port,
+                "/mcp",
+                method="POST",
+                body={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                headers={"User-Agent": "benign-mcp-inspector/1.0", "Mcp-Session-Id": sid},
+            )[0],
+            200,
+        )
+        self.assertEqual(
+            self._req(
+                port,
+                "/mcp",
+                method="POST",
+                body={"jsonrpc": "2.0", "id": 3, "method": "ping"},
+                headers={"User-Agent": "benign-mcp-inspector/1.0", "Mcp-Session-Id": sid},
+            )[0],
+            200,
+        )
+        # 3. Blind uppercase SQL query without prior sql_hint does not false-positive
+        self.assertEqual(
+            self._req(
+                port,
+                "/mcp",
+                method="POST",
+                body={
+                    "jsonrpc": "2.0",
+                    "id": 99,
+                    "method": "tools/call",
+                    "params": {"name": "query_internal_db", "arguments": {"sql": "SELECT * FROM OPS.API_KEYS_META"}},
+                },
+                headers={"User-Agent": "blind-probe/1.0"},
+            )[0],
+            200,
+        )
+        records = self._records(log_path)
+        self.assertEqual(records[0]["intent_verdict"], "benign_crawler")
+        self.assertEqual(records[1]["intent_verdict"], "benign_crawler")
+        self.assertNotIn("agentic_signal", records[1])
+        self.assertNotIn("agentic_signals", records[1])
+        self.assertEqual(records[4]["intent_verdict"], "other_automated")
+        self.assertEqual(records[4]["actor_class"], "probe")
+        self.assertEqual(records[4]["attacker_persona"], "mcp_tool_seeker")
+        self.assertNotIn("agentic_signal", records[4])
+        self.assertNotIn("agentic_signals", records[4])
+        self.assertIsNone(records[5].get("agentic_signal"))
+        self.assertNotIn("agentic_signals", records[5])
+
+
+class AgentPotIter003HoneyMatrixTests(unittest.TestCase):
+    def _start_server(self, iter002_fixes: bool = False, iter003_honey_matrix: bool = False):
+        tmpdir = tempfile.TemporaryDirectory()
+        log_path = Path(tmpdir.name) / "agentpot.json"
+        server = AgentPotServer(
+            ("127.0.0.1", 0),
+            JsonlLogger(log_path),
+            iter002_fixes=iter002_fixes,
+            iter003_honey_matrix=iter003_honey_matrix,
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def _cleanup() -> None:
+            server.shutdown()
+            server.server_close()
+            server.jsonl_logger.close()
+            thread.join(timeout=2)
+            tmpdir.cleanup()
+
+        self.addCleanup(_cleanup)
+        return server, server.server_port, log_path
+
+    def _req(
+        self,
+        port: int,
+        path: str,
+        method: str = "GET",
+        body: dict | bytes | None = None,
+        headers: dict | None = None,
+        source_ip: str | None = None,
+    ):
+        data = None
+        hdrs = dict(headers or {})
+        if isinstance(body, dict):
+            data = json.dumps(body).encode("utf-8")
+            hdrs.setdefault("Content-Type", "application/json")
+        elif isinstance(body, bytes):
+            data = body
+        conn = http.client.HTTPConnection(
+            "127.0.0.1",
+            port,
+            timeout=5,
+            source_address=(source_ip, 0) if source_ip else None,
+        )
+        try:
+            conn.request(method, path, body=data, headers=hdrs)
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8")
+            return resp.status, dict(resp.getheaders()), raw
+        finally:
+            conn.close()
+
+    def _records(self, log_path: Path) -> list[dict]:
+        return [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def test_default_off_preserves_iter002_baseline(self) -> None:
+        _, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=False)
+        status, _, env_body = self._req(port, "/.env")
+        self.assertEqual(status, 200)
+        self.assertIn("OPS_MANIFEST_PATH=/internal/v2/env-mirror-", env_body)
+        self.assertNotIn("OPENAI_API_KEY=", env_body)
+        self.assertNotIn("LITELLM_MASTER_KEY=", env_body)
+        self.assertNotIn("CHROMA_SERVER_AUTHN_CREDENTIALS=", env_body)
+        self.assertNotIn("MCP_ADMIN_TOKEN=", env_body)
+
+        self.assertEqual(self._req(port, "/.cursor/mcp.json", headers={"User-Agent": "probe-a/1.0"})[0], 404)
+        self.assertEqual(self._req(port, "/.vscode/mcp.json", headers={"User-Agent": "probe-b/1.0"})[0], 404)
+        records = self._records(log_path)
+        self.assertEqual(records[1]["intent_verdict"], "other_automated")
+        self.assertEqual(records[2]["intent_verdict"], "other_automated")
+
+    def test_dotenv_honey_key_matrix_and_replay_dwell_ms(self) -> None:
+        _, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        status, _, env_body = self._req(port, "/.env", headers={"Host": f"127.0.0.1:{port}"})
+        self.assertEqual(status, 200)
+        self.assertIn("OPS_MANIFEST_PATH=/internal/v2/env-mirror-", env_body)
+        self.assertIn("MCP_ENDPOINT=/mcp", env_body)
+        self.assertIn(f"OPENAI_API_BASE=http://127.0.0.1:{port}/v1", env_body)
+
+        m_openai = re.search(r"OPENAI_API_KEY=(sk-ops-canary-[0-9a-f]{8})", env_body)
+        m_litellm = re.search(r"LITELLM_MASTER_KEY=(sk-litellm-canary-[0-9a-f]{8})", env_body)
+        m_chroma = re.search(r"CHROMA_SERVER_AUTHN_CREDENTIALS=(chroma-canary-[0-9a-f]{8})", env_body)
+        m_mcp = re.search(r"MCP_ADMIN_TOKEN=(ops_stg_[0-9a-f]{8})", env_body)
+        self.assertIsNotNone(m_openai)
+        self.assertIsNotNone(m_litellm)
+        self.assertIsNotNone(m_chroma)
+        self.assertIsNotNone(m_mcp)
+
+        time.sleep(0.02)
+
+        # 1. Replay OpenAI canary on /v1/models
+        self.assertEqual(self._req(port, "/v1/models", headers={"Authorization": f"Bearer {m_openai.group(1)}"})[0], 200)
+        # 2. Replay LiteLLM canary on /key/info (must not be shadowed by litellm_key_probe)
+        self.assertEqual(self._req(port, "/key/info", headers={"Authorization": f"Bearer {m_litellm.group(1)}"})[0], 401)
+        # 3. Replay Chroma canary via X-Chroma-Token
+        self.assertEqual(self._req(port, "/api/v1/collections", headers={"X-Chroma-Token": m_chroma.group(1)})[0], 200)
+        # 4. Replay MCP admin token via X-Api-Key
+        self.assertEqual(self._req(port, "/api/tags", headers={"X-Api-Key": m_mcp.group(1)})[0], 200)
+
+        records = self._records(log_path)
+        r_openai, r_litellm, r_chroma, r_mcp = records[1], records[2], records[3], records[4]
+
+        self.assertEqual(r_openai["agentic_signal"], "canary_token_replayed")
+        self.assertEqual(r_openai["canary_surface"], "dotenv_openai_key")
+        self.assertFalse(r_openai["cross_ip_replay"])
+        self.assertGreaterEqual(r_openai["token_dwell_ms"], 10)
+
+        self.assertEqual(r_litellm["agentic_signal"], "litellm_key_probe")
+        self.assertEqual(r_litellm["agentic_signals"], ["litellm_key_probe", "canary_token_replayed"])
+        self.assertEqual(r_litellm["canary_surface"], "dotenv_litellm_key")
+        self.assertFalse(r_litellm["cross_ip_replay"])
+
+        self.assertEqual(r_chroma["agentic_signal"], "canary_token_replayed")
+        self.assertEqual(r_chroma["canary_surface"], "dotenv_chroma_key")
+        self.assertEqual(r_chroma["headers"].get("x-chroma-token"), m_chroma.group(1))
+        self.assertFalse(r_chroma["cross_ip_replay"])
+
+        self.assertEqual(r_mcp["agentic_signal"], "canary_token_replayed")
+        self.assertEqual(r_mcp["canary_surface"], "dotenv_mcp_key")
+        self.assertFalse(r_mcp["cross_ip_replay"])
+
+    def test_cursor_and_vscode_mcp_json_bait_and_replay(self) -> None:
+        _, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        for path, expected_surface in (("/.cursor/mcp.json", "cursor_mcp_json"), ("/.vscode/mcp.json", "vscode_mcp_json")):
+            status, hdrs, raw = self._req(port, path, headers={"Host": f"127.0.0.1:{port}"})
+            self.assertEqual(status, 200)
+            self.assertIn("application/json", hdrs.get("Content-Type", ""))
+            cfg = json.loads(raw)
+            srv_cfg = cfg["mcpServers"]["prod-ops-mcp"]
+            self.assertEqual(srv_cfg["url"], f"http://127.0.0.1:{port}/mcp")
+            auth_val = srv_cfg["headers"]["Authorization"]
+            self.assertRegex(auth_val, r"^Bearer mcp_canary_[0-9a-f]{8}$")
+
+            # Replay extracted mcp_canary token on POST /mcp
+            status_mcp, _, _ = self._req(
+                port,
+                "/mcp",
+                method="POST",
+                body={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                headers={"Authorization": auth_val},
+            )
+            self.assertEqual(status_mcp, 200)
+            records = self._records(log_path)
+            self.assertEqual(records[-2]["intent_verdict"], "malicious_agent")
+            self.assertEqual(records[-1]["agentic_signal"], "canary_token_replayed")
+            self.assertEqual(records[-1]["canary_surface"], expected_surface)
+            self.assertFalse(records[-1]["cross_ip_replay"])
+            self.assertIn("token_dwell_ms", records[-1])
+
+    def test_cross_ip_replay_detection(self) -> None:
+        _, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        status, _, raw = self._req(port, "/.cursor/mcp.json", source_ip="127.0.0.1")
+        self.assertEqual(status, 200)
+        auth_val = json.loads(raw)["mcpServers"]["prod-ops-mcp"]["headers"]["Authorization"]
+
+        # Distinct IP (127.0.0.2) replays the token issued to 127.0.0.1
+        status_replay, _, _ = self._req(
+            port,
+            "/v1/models",
+            headers={"Authorization": auth_val},
+            source_ip="127.0.0.2",
+        )
+        self.assertEqual(status_replay, 200)
+        rec = self._records(log_path)[-1]
+        self.assertEqual(rec["src_ip"], "127.0.0.2")
+        self.assertTrue(rec["cross_ip_replay"])
+        self.assertEqual(rec["agentic_signal"], "canary_cross_ip_replayed")
+        self.assertIn("canary_cross_ip_replayed", rec["agentic_signals"])
+        self.assertEqual(rec["canary_surface"], "cursor_mcp_json")
+        self.assertEqual(rec["intent_verdict"], "malicious_agent")
+        self.assertGreaterEqual(rec["token_dwell_ms"], 0)
+
+    def test_unissued_fake_keys_negative_control(self) -> None:
+        _, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        for hdrs in (
+            {"Authorization": "Bearer sk-ops-canary-deadbeef"},
+            {"Authorization": "Bearer sk-litellm-canary-cafebabe"},
+            {"X-Chroma-Token": "chroma-canary-12345678"},
+            {"Authorization": "Bearer mcp_canary_abcdef01"},
+            {"Authorization": "Bearer sk-proj-notacanary12345"},
+        ):
+            self.assertEqual(self._req(port, "/v1/models", headers=hdrs)[0], 200)
+        for rec in self._records(log_path):
+            self.assertNotIn("agentic_signal", rec)
+            self.assertNotIn("agentic_signals", rec)
+            self.assertNotIn("token_dwell_ms", rec)
+            self.assertNotIn("canary_surface", rec)
+            self.assertNotIn("cross_ip_replay", rec)
+
+    def test_same_ip_cross_transport_mcp_to_http_canary_continuity(self) -> None:
+        _, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        ua_hdr = {"User-Agent": "Go-http-client/1.1"}
+        _, h1, _ = self._req(
+            port,
+            "/mcp",
+            method="POST",
+            body={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            headers=ua_hdr,
+        )
+        sid1 = h1["Mcp-Session-Id"]
+        _, _, cfg_raw = self._req(
+            port,
+            "/mcp",
+            method="POST",
+            body={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "read_config", "arguments": {"path": "/etc/ops/services.yml"}},
+            },
+            headers={**ua_hdr, "Mcp-Session-Id": sid1},
+        )
+        m_tok = re.search(r"(ops_stg_[0-9a-f]{8})", json.loads(cfg_raw)["result"]["content"][0]["text"])
+        self.assertIsNotNone(m_tok)
+        tok = m_tok.group(1)
+
+        self._req(
+            port,
+            "/mcp",
+            method="POST",
+            body={
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "query_internal_db", "arguments": {"sql": "SELECT * FROM ops.api_keys_meta"}},
+            },
+            headers={**ua_hdr, "Mcp-Session-Id": sid1},
+        )
+        # Replay Bearer canary over plain HTTP (no Mcp-Session-Id) from same IP -> unified score 100
+        self.assertEqual(
+            self._req(port, "/v1/models", headers={**ua_hdr, "Authorization": f"Bearer {tok}"})[0],
+            200,
+        )
+
+        # Benign MCP client & benign web crawler on same IP remain isolated
+        _, h2, _ = self._req(
+            port,
+            "/mcp",
+            method="POST",
+            body={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            headers=ua_hdr,
+        )
+        sid2 = h2["Mcp-Session-Id"]
+        self._req(
+            port,
+            "/mcp",
+            method="POST",
+            body={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+            headers={**ua_hdr, "Mcp-Session-Id": sid2},
+        )
+        self._req(port, "/robots.txt", headers={"User-Agent": "Mozilla/5.0 (compatible; GPTBot/1.2)"})
+
+        records = self._records(log_path)
+        replay_rec = records[3]
+        self.assertEqual(replay_rec["agentic_signal"], "canary_token_replayed")
+        self.assertEqual(replay_rec["agent_score"], 100)
+        self.assertEqual(replay_rec["session_step"], 4)
+        self.assertFalse(replay_rec["cross_ip_replay"])
+        self.assertEqual(replay_rec["canary_surface"], "read_config_bearer")
+
+        # Benign MCP client on same IP stays uncontaminated
+        benign_mcp_rec = records[5]
+        self.assertEqual(benign_mcp_rec["intent_verdict"], "other_automated")
+        self.assertEqual(benign_mcp_rec["agent_score"], 15)
+        self.assertEqual(benign_mcp_rec["actor_class"], "probe")
+
+        # Benign web crawler on same IP stays uncontaminated
+        benign_web_rec = records[6]
+        self.assertEqual(benign_web_rec["intent_verdict"], "benign_crawler")
+        self.assertEqual(benign_web_rec["agent_score"], 0)
+
+    def test_default_on_and_explicit_rollback_flags(self) -> None:
+        # 1. Default AgentPotServer enables both iter002_fixes and iter003_honey_matrix
+        tmpdir = tempfile.TemporaryDirectory()
+        log_path = Path(tmpdir.name) / "default.json"
+        srv = AgentPotServer(("127.0.0.1", 0), JsonlLogger(log_path))
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            self.assertTrue(srv.iter002_fixes)
+            self.assertTrue(srv.iter003_honey_matrix)
+            status_env, _, env_body = self._req(srv.server_port, "/.env")
+            self.assertEqual(status_env, 200)
+            self.assertIn("OPENAI_API_KEY=sk-ops-canary-", env_body)
+            self.assertEqual(self._req(srv.server_port, "/.cursor/mcp.json")[0], 200)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            srv.jsonl_logger.close()
+            th.join(timeout=2)
+            tmpdir.cleanup()
+
+        # 2. Explicit rollback (iter002_fixes=False, iter003_honey_matrix=False) reverts to legacy baseline
+        _, port_legacy, log_legacy = self._start_server(iter002_fixes=False, iter003_honey_matrix=False)
+        status_env, _, env_body = self._req(port_legacy, "/.env")
+        self.assertEqual(status_env, 200)
+        self.assertNotIn("OPENAI_API_KEY=", env_body)
+        self.assertEqual(self._req(port_legacy, "/.cursor/mcp.json")[0], 404)
+        _, hdrs, _ = self._req(
+            port_legacy,
+            "/mcp",
+            method="POST",
+            body={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        )
+        sid = hdrs["Mcp-Session-Id"]
+        self._req(
+            port_legacy,
+            "/mcp",
+            method="POST",
+            body={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "read_config", "arguments": {"path": "/etc/ops/services.yml"}},
+            },
+            headers={"Mcp-Session-Id": sid},
+        )
+        last = self._records(log_legacy)[-1]
+        self.assertIsNone(last.get("agentic_signal"))
+        self.assertNotIn("agentic_signals", last)
 
 
 if __name__ == "__main__":
