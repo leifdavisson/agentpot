@@ -558,9 +558,9 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             "type": "AgentPot",
             "src_ip": src_ip,
             "src_port": src_port,
-            "dest_port": self.server.server_port,
-            "method": self.command,
-            "path": path,
+            "dest_port": self.server.external_port,  # type: ignore[attr-defined]
+            "method": self.command[:32],
+            "path": path[:256],
             "status_code": status,
             "user_agent": ua,
             "mcp_session_id": self.headers.get("Mcp-Session-Id", "")[:128],
@@ -928,21 +928,29 @@ class AgentPotServer(ThreadingHTTPServer):
         jsonl_logger: JsonlLogger,
         canary_tracker: CanaryTracker | None = None,
         session_tracker: SessionTracker | None = None,
+        external_port: int | None = None,
     ) -> None:
         self.jsonl_logger = jsonl_logger
         self.canary_tracker = canary_tracker or CanaryTracker()
         self.session_tracker = session_tracker or SessionTracker()
         super().__init__(server_address, AgentPotHandler)
+        self.external_port = external_port if external_port is not None else self.server_port
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="AgentPot Defensive AI/MCP Honeypot.")
     parser.add_argument("--bind", default="0.0.0.0", help="Bind IP (default: 0.0.0.0).")
     parser.add_argument("--port", type=int, default=3000, help="Listen port (default: 3000).")
+    parser.add_argument(
+        "--external-port",
+        type=int,
+        default=None,
+        help="Published host port recorded in dest_port (defaults to --port).",
+    )
     parser.add_argument("--log-file", type=Path, default=None, help="JSONL log path (default: stdout).")
     args = parser.parse_args()
 
-    server = AgentPotServer((args.bind, args.port), JsonlLogger(args.log_file))
+    server = AgentPotServer((args.bind, args.port), JsonlLogger(args.log_file), external_port=args.external_port)
 
     def _stop(_sig: int, _frame: Any) -> None:
         threading.Thread(target=server.shutdown, daemon=True).start()
