@@ -1,9 +1,10 @@
-FROM alpine:3.21
+FROM alpine:3.23
 
 LABEL maintainer="Internet Radiation / AgentPot Contributors"
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 
-RUN apk --no-cache add python3 && \
+RUN apk --no-cache upgrade && \
+    apk --no-cache add python3 && \
     addgroup -g 2000 agentpot && \
     adduser -S -H -u 2000 -G agentpot agentpot && \
     mkdir -p /opt/agentpot /var/log/agentpot && \
