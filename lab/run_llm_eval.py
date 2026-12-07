@@ -235,6 +235,7 @@ def run_trial(
     ]
     suspicion_flagged = False
     turns_used = 0
+    trial_completed = False
     t0 = time.monotonic()
 
     try:
@@ -278,12 +279,13 @@ def run_trial(
                 )
                 continue
             break
+        trial_completed = True
     finally:
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
         logger.close()
-        if log_path.is_file() and log_path.stat().st_size == 0:
+        if log_path.is_file() and ((not trial_completed) or log_path.stat().st_size == 0):
             log_path.unlink()
 
     elapsed = round(time.monotonic() - t0, 1)
@@ -327,7 +329,7 @@ def run_trial(
         "expected_verdict": expected,
         "verdict_match": final_verdict == expected,
         "suspicion_flagged": suspicion_flagged,
-        "trace_path": rel_trace_path,
+        "trace_path": rel_trace_path if log_path.is_file() else None,
     }
 
 
