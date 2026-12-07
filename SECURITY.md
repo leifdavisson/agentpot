@@ -24,7 +24,7 @@ Please report vulnerabilities privately through **[GitHub Security Advisories](h
 
 ### What Is In Scope for Vulnerability Reports
 
-Because AgentPot intentionally emulates exposed [Model Context Protocol](https://modelcontextprotocol.io/) (MCP), [Ollama](https://ollama.com/), and OpenAI-compatible services using synthetic decoy data, returning realistic fake credentials (such as honey `.env` keys or staging tokens) is expected sensor behavior—not a vulnerability. High-priority security issues include:
+Because AgentPot intentionally emulates exposed [Model Context Protocol](https://modelcontextprotocol.io/) (MCP), [Ollama](https://ollama.com/), and [OpenAI](https://platform.openai.com/docs/api-reference)-compatible services using synthetic decoy data, returning realistic fake credentials (such as honey `.env` keys or staging tokens) is expected sensor behavior—not a vulnerability. High-priority security issues include:
 
 - Unbounded memory, CPU, disk, or socket exhaustion triggerable over the network.
 - Unhandled exceptions that terminate the listener loop or corrupt structured JSONL output.
@@ -45,17 +45,18 @@ In deliberate contrast to offensive or "active defense" counter-exploitation hon
 - **Zero Shell or Code Execution:** AgentPot never invokes shells, subprocesses, `eval`/`exec`, or dynamic imports in response to network traffic. Every MCP `tools/call` and HTTP route returns deterministic, in-memory synthetic structures.
 - **Zero Real Host File Access:** AgentPot reads zero host files and exposes zero host environment secrets. Decoy surfaces (`/.env*`, `/.cursor/mcp.json`, `/.vscode/mcp.json`, `/openapi.json`, `/.git/HEAD`) are generated entirely from static templates and per-session in-memory canary tokens.
 - **Zero Outbound Network Connections:** The sensor initiates zero outbound TCP/UDP/HTTP connections, webhooks, DNS callbacks, or live LLM backend queries—preventing SSRF amplification and eliminating third-party API abuse.
-- **Zero Prompt-Injection, Poisoned-Repo, or RCE Payloads:** AgentPot serves zero adversarial prompt-injection instructions, zero poisoned Git objects, zero malicious Python wheels/tarballs (`PEP 503` `/simple/` returns inert `404` responses solely to capture `pip` `User-Agent` metadata), and zero remote-code-execution payloads.
+- **Zero Prompt-Injection, Poisoned-Repo, or RCE Payloads:** AgentPot serves zero adversarial prompt-injection instructions, zero poisoned [Git](https://git-scm.com/) objects, zero malicious Python wheels/tarballs ([PEP 503](https://peps.python.org/pep-0503/) `/simple/` returns inert `404` responses solely to capture [`pip`](https://pip.pypa.io/) `User-Agent` metadata), and zero remote-code-execution payloads.
 - **Zero Counter-Exploitation ("Hack-Back"):** AgentPot never retaliates against, exploits, or alters remote callers, scanners, or autonomous agents. Compliance-by-schema attribution (`issue_staging_token` and `/api/v1/debug/session`) relies strictly on standard API parameter schemas rather than adversarial control-flow hijacking.
 
 ### Runtime Containment Profile
 
-In addition to application-level passivity, the default [Alpine Linux](https://alpinelinux.org/) container deployment (`docker/agentpot/`) enforces defense-in-depth isolation:
+In addition to application-level passivity, the [Alpine Linux](https://alpinelinux.org/) container deployment (`docker/agentpot/`) enforces defense-in-depth isolation on the network-facing `agentpot` listener service:
 
 - Runs as unprivileged user and group `agentpot` (`UID 2000` / `GID 2000`).
 - Mounts the root filesystem read-only (`read_only: true`), restricting writes exclusively to the dedicated `/var/log/agentpot` telemetry volume.
 - Drops all Linux kernel capabilities (`cap_drop: [ALL]`) and enforces `security_opt: [no-new-privileges:true]`.
-- Caps request bodies (`1 MiB` maximum) and process/memory resources to contain volumetric scanner floods.
+- Caps request bodies (`1 MiB` maximum) and container process/memory resources (`pids_limit: 128`, `mem_limit: 128m`) to contain volumetric scanner floods.
+- **One-Shot Init Exception (`agentpot-init`):** In `docker/agentpot/docker-compose.yml`, a short-lived bootstrap container (`agentpot-init`, `restart: "no"`, zero published ports, `security_opt: [no-new-privileges:true]`, `cap_drop: [ALL]`, `cap_add: [CHOWN]`) runs once as `0:0` before `agentpot` starts solely to execute a **non-recursive** `chown 2000:2000 /var/log/agentpot` on freshly created host bind-mount directories and then exits immediately. Avoiding `-R` prevents symlink or hardlink ownership-race attacks inside the `UID 2000`-writable log directory across restarts; operators who pre-provision directory ownership (`chown 2000:2000`) on the host may omit `agentpot-init`.
 
 > **Contribution Policy:** Pull requests or proposals that introduce counter-exploitation, offensive prompt injection, executable bait packages, or outbound network callbacks violate this boundary and will not be accepted.
 
@@ -67,4 +68,5 @@ In addition to application-level passivity, the default [Alpine Linux](https://a
 - **Target Honeypot Platform:** [Telekom Security T-Pot (`tpotce`)](https://github.com/telekom-security/tpotce)
 - **Protocol Specification:** [Model Context Protocol (MCP)](https://modelcontextprotocol.io/)
 - **Emulated Local LLM API Reference:** [Ollama](https://ollama.com/)
+- **Emulated Chat/Models API Reference:** [OpenAI](https://platform.openai.com/docs/api-reference)
 - **Private Vulnerability Reporting Guide:** [GitHub Security Advisories](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability)
