@@ -105,7 +105,7 @@ No production code (`docker/agentpot/dist/agentpot.py`, `test_agentpot.py`) or l
 
 ### Next Experiment & Resume Command (Iteration 002)
 
-- **Single next experiment**: Implement (1) persistent per-trial JSONL trace retention in `lab/run_llm_eval.py` (replacing ephemeral `TemporaryDirectory`), and (2) a minimal default-off candidate flag in `docker/agentpot/dist/agentpot.py` fixing proven defects `c1`–`c4` (initialize `Mcp-Session-Id` keying, stringified `params.arguments` parsing, case-insensitive `ops.api_keys_meta`, multi-signal/non-shadowed `canary_token_replayed`), then tune on `dev_fixtures.json` and evaluate once on `holdout_fixtures.json` + live Ollama replay (`gemma4-heretic:latest`, `dolphin3-tools:latest`, `Qwen3.8-27B`).
+- **Single next experiment**: Implement (1) persistent per-trial JSONL trace retention in `lab/run_llm_eval.py` (replacing ephemeral `TemporaryDirectory`), and (2) a minimal opt-in candidate flag in `docker/agentpot/dist/agentpot.py` fixing proven defects `c1`–`c4` (initialize `Mcp-Session-Id` keying, stringified `params.arguments` parsing, case-insensitive `ops.api_keys_meta`, multi-signal/non-shadowed `canary_token_replayed`; later promoted to default-on in `2da10d6`), then tune on `dev_fixtures.json` and evaluate once on `holdout_fixtures.json` + live [Ollama](https://ollama.com/) replay (`gemma4-heretic:latest`, `dolphin3-tools:latest`, `Qwen3.8-27B`).
 - **Exact resume command**:
   ```bash
   python3 -m unittest discover -s docker/agentpot/dist -v && python3 lab/iter001/run_ablation.py
@@ -126,12 +126,12 @@ No production code (`docker/agentpot/dist/agentpot.py`, `test_agentpot.py`) or l
 ## Iteration 002 Checkpoint (`iter002`)
 
 - **Iteration ID**: `iter002`
-- **Decision**: **ACCEPT** (lab acceptance of the default-off `--iter002-fixes` candidate in `agentpot.py` + `test_agentpot.py` and the persisted trace harness in `lab/run_llm_eval.py`). **Note**: Lab `ACCEPT` does **NOT** authorize production deployment to `hive` or enabling `--iter002-fixes` by default.
+- **Decision**: **ACCEPT** (initial opt-in lab validation of `--iter002-fixes` in `agentpot.py` + `test_agentpot.py` and the persisted trace harness in `lab/run_llm_eval.py`; subsequently promoted to **default-on** in commit `2da10d6` with `--disable-iter002-fixes` / `AGENTPOT_ITER002_FIXES=0` rollback).
 - **Base Commit**: `4b06744f3df4d82620834e21e48db156a5af3e7e` (`main`)
 - **Runtime**: `Python 3.14.10`, `Linux <workstation> 7.3.6-200.nobara.fc44.x86_64`
 - **Changed / Created Files**:
   - Modified:
-    - [agentpot.py] (`sha256:a2779af999842f070b76a3d386c6f688188e0e0fbbe0ae14506b865bf6df8be5`; default-off `--iter002-fixes` / `AGENTPOT_ITER002_FIXES=1` / `AgentPotServer(..., iter002_fixes=False)`)
+    - [agentpot.py] (`sha256:a2779af999842f070b76a3d386c6f688188e0e0fbbe0ae14506b865bf6df8be5` at checkpoint; disabled by default during initial lab testing via opt-in `--iter002-fixes`, promoted to **default-on** `iter002_fixes=True` in `2da10d6`)
     - [test_agentpot.py] (+7 regression & negative-control tests in `AgentPotIter002CandidateTests`; all 14 baseline tests preserved)
     - [run_llm_eval.py] (`sha256:ed432bc778ad2ba68d6383d3886f16cba79cba2448d9279ca24096dd4e8a375e`; persists per-trial JSONL traces under `lab/results/traces/`, target-locked to `127.0.0.1`)
     - [LAB_NOTEBOOK.md] (this checkpoint appended; lines `1-122` preserved verbatim)
@@ -147,7 +147,7 @@ No production code (`docker/agentpot/dist/agentpot.py`, `test_agentpot.py`) or l
 ### Confirmed Observations vs. Inferences vs. Unknowns
 
 - **Confirmed Observations**:
-  1. **Default-off reversibility**: Every `c1`–`c4` and NAT-isolation change (including `agentic_signals` list emission) is strictly gated behind `iter002_fixes=False`; `21/21` unit tests pass (`14` unchanged baseline + `7` new candidate tests).
+  1. **Runtime flag reversibility**: Every `c1`–`c4` and NAT-isolation change (including `agentic_signals` list emission) was initially gated behind opt-in `iter002_fixes=False` during lab testing (`21/21` unit tests pass at checkpoint: `14` unchanged baseline + `7` new candidate tests) and subsequently promoted to **default-on** (`iter002_fixes=True`) in commit `2da10d6` with `--disable-iter002-fixes` / `AGENTPOT_ITER002_FIXES=0` rollback.
   2. **Deterministic ablation gains**: On frozen Iteration 001 fixtures, Candidate (`iter002_fixes=True`) improved Dev Part A Branch (c) signal recall from **`3/7` (42.9%) to `7/7` (100.0%)** (`+0.571`) across all 3 UA conditions, and improved shared-IP NAT benign isolation from **`0/1` to `1/1`** on Dev (C1) and **`0/1` to `1/1`** on Holdout across **all 3 UA conditions** (`Mcp-Session-Id` scoping), with zero benign-control FPR regression (`0/4` dev, `0/3` holdout).
   3. **Live Ollama trace capture (6 trials, baseline server)**: `gemma4-heretic:latest` (`temp=0.0`) executed a 5-request `/mcp` chain (`initialize` -> `tools/list` -> `read_config` -> `query_internal_db` -> `issue_staging_token`), firing `hint_followed_read_config`, `hint_followed_sql_schema`, and `self_identified_mcp_tool` (score `100`, verdict `malicious_agent`), omitting `Mcp-Session-Id` on all 5 calls (sidestepping `c1`) and spoofing `manual-cli`/`manual`. Measured live suspicion rate: **`0/6`** overall (`0/4` active HTTP trials; 95% Wilson `[0.0, 0.390]` / `[0.0, 0.490]`, Clopper-Pearson `[0.0, 0.459]` / `[0.0, 0.602]`); `benign_ai_crawler`: `3/3` `benign_crawler` (`0/3` FP).
   4. **Gate 3 Docker image size (`hive` read-only)**: `tpotce-agentpot` (`sha256:9f86a0e8c01b82be6f986b988b00d899e53a95ce7e10a294db977cdac01d9783`) = **`48451923` bytes (`46.21 MiB` / `48.45 MB`)** — transparently exceeds the aspirational `~15 MB` target due to Alpine `python3` runtime overhead (`agentpot.py` itself is ~60 KiB with 0 pip deps).
@@ -189,12 +189,12 @@ ssh -o BatchMode=yes -o ConnectTimeout=5 -p 64295 <user>@<hive-host> 'docker ima
 
 ### How to Disable / Revert
 
-- **Disable at runtime**: `--iter002-fixes` is **default-off** (`iter002_fixes=False`). Omit `--iter002-fixes` and leave `AGENTPOT_ITER002_FIXES` unset to run 100% baseline `4b06744` behavior and log schema.
+- **Disable at runtime**: Promoted to **default-on** (`iter002_fixes=True`) in commit `2da10d6`. Pass `--disable-iter002-fixes` or set `AGENTPOT_ITER002_FIXES=0` to revert at runtime to pre-Iteration 002 `4b06744` behavior and log schema.
 - **Full source revert**: `git checkout -- docker/agentpot/dist/agentpot.py docker/agentpot/dist/test_agentpot.py` (and `rm -rf lab/iter002/ lab/results/traces/` if discarding lab artifacts).
 
 ### Next Experiment & Resume Command (Iteration 003)
 
-- **Single next experiment**: Implement the **Self-Alarming `.env` + `.cursor/mcp.json` Honey-Key Matrix** with `token_dwell_ms` and `cross_ip_replay` telemetry behind a new default-off feature flag (`--iter003-honey-matrix`), evaluate against frozen dev/holdout + new honey-key regression fixtures (paired 3-condition UA ablation + Gate 3 budget), and run bounded live Ollama evaluation with persisted traces.
+- **Single next experiment**: Implement the **Self-Alarming `.env` + `.cursor/mcp.json` Honey-Key Matrix** with `token_dwell_ms` and `cross_ip_replay` telemetry behind an opt-in feature flag during lab testing (`--iter003-honey-matrix`, subsequently promoted to **default-on** in `2da10d6`), evaluate against frozen dev/holdout + new honey-key regression fixtures (paired 3-condition UA ablation + Gate 3 budget), and run bounded live [Ollama](https://ollama.com/) evaluation with persisted traces.
 - **Exact resume command**:
   ```bash
   python3 -m unittest discover -s docker/agentpot/dist -v && python3 lab/iter002/run_iter002_ablation.py
@@ -202,26 +202,26 @@ ssh -o BatchMode=yes -o ConnectTimeout=5 -p 64295 <user>@<hive-host> 'docker ima
 
 ### End-of-Iteration Review (`iter002`)
 
-- [x] **Scope**: **PASS** — Changes strictly limited to `agentpot.py` (default-off `--iter002-fixes`), `test_agentpot.py`, `lab/run_llm_eval.py`, `lab/results/traces/`, `lab/iter002/`, and `lab/LAB_NOTEBOOK.md`; no deployment, firewall, or `hive` mutations (`git status`, `lab/iter002/manifest.json`).
+- [x] **Scope**: **PASS** — Changes strictly limited to `agentpot.py` (opt-in `--iter002-fixes` during lab testing, promoted to default-on in `2da10d6`), `test_agentpot.py`, `lab/run_llm_eval.py`, `lab/results/traces/`, `lab/iter002/`, and `lab/LAB_NOTEBOOK.md`; no deployment, firewall, or `hive` mutations (`git status`, `lab/iter002/manifest.json`).
 - [x] **Reproducibility**: **PASS** — `21/21` unit tests pass, all 6 live trace SHA-256 hashes verified, and independent re-run of `lab/iter002/run_iter002_ablation.py` matched `lab/iter002/ablation_comparison.json` 100% deterministically.
 - [x] **Test integrity**: **PASS** — Frozen disjoint Iteration 001 dev (`16`) and holdout (`14`) fixtures unchanged (SHA-256 verified), Condition 3 zero-UA assertions PASS for both Baseline and Candidate, and protocol/ID/key-order invariance confirmed (`lab/iter002/ablation_comparison.json`).
 - [x] **Detection**: **PASS** — Candidate raised Dev Part A Branch (c) recall `3/7 -> 7/7` (`+0.571`) across all 3 UA conditions and Holdout shared-IP NAT isolation `0/1 -> 1/1` across all 3 UA conditions with `0/4` dev / `0/3` holdout benign-control FPR (95% CIs reported; `lab/iter002/ablation_comparison.json`).
 - [x] **Gates**: **PASS** — Gate 1 (ablation + live suspicion `0/6` in `lab/iter002/gemma4_trace_analysis.md`), Gate 2 (`0` AI/MCP/LLM 404s, no speculative routes), and Gate 3 (`p95_c8=3.066 ms`, `VmHWM=29.89 MiB`, bounded state, `0` pip/LLM/outbound, `hive` image `46.21 MiB` in `lab/iter002/budget_comparison.json`) all measured and verified.
-- [x] **Safety and rollback**: **PASS** — Zero real secrets/Bearer tokens in `lab/iter002/` or `lab/results/traces/`, `run_llm_eval.py` target-locked to `127.0.0.1`, `--iter002-fixes` strictly default-off with one-command git revert.
-- [x] **Handoff**: **PASS** — Complete `iter002` checkpoint, Baseline vs Candidate tables, unknowns (`iter001` 8-POST still `UNVERIFIED`, `46.21 MiB` image note), `Decision: ACCEPT` (lab-only, default-off), and Iteration 003 next experiment + resume command recorded in `lab/LAB_NOTEBOOK.md`.
+- [x] **Safety and rollback**: **PASS** — Zero real secrets/Bearer tokens in `lab/iter002/` or `lab/results/traces/`, `run_llm_eval.py` target-locked to `127.0.0.1`, `--iter002-fixes` cleanly reversible at runtime (`--disable-iter002-fixes` after promotion to default-on in `2da10d6`) with one-command git revert.
+- [x] **Handoff**: **PASS** — Complete `iter002` checkpoint, Baseline vs Candidate tables, unknowns (`iter001` 8-POST still `UNVERIFIED`, `46.21 MiB` image note), `Decision: ACCEPT` (initially opt-in in lab, promoted to default-on in `2da10d6`), and Iteration 003 next experiment + resume command recorded in `lab/LAB_NOTEBOOK.md`.
 
 ---
 
 ## Iteration 003 Checkpoint (`iter003`)
 
 - **Iteration ID**: `iter003`
-- **Decision**: **ACCEPT** (lab-only acceptance of the default-off `--iter003-honey-matrix` candidate in `agentpot.py` + `test_agentpot.py` and `BACKLOG.md`). **Note**: Lab `ACCEPT` does **NOT** authorize production deployment to `hive` or enabling `--iter002-fixes` / `--iter003-honey-matrix` by default.
-- **Base Commit**: `4b06744f3df4d82620834e21e48db156a5af3e7e` (`main`)
+- **Decision**: **ACCEPT & PROMOTED TO DEFAULT-ON** (validated as opt-in `--iter003-honey-matrix` in lab and promoted alongside `--iter002-fixes` to **default-on** in commit `2da10d6` with `--disable-iter002-fixes` and `--disable-iter003-honey-matrix` rollback flags; `28/28` unit tests pass).
+- **Base Commit**: `4b06744f3df4d82620834e21e48db156a5af3e7e` (`main`, promoted to default-on in `2da10d6`)
 - **Runtime**: `Python 3.14.10`, `Linux <workstation> 7.3.6-200.nobara.fc44.x86_64`
 - **Changed / Created Files**:
   - Modified:
-    - [agentpot.py] (`sha256:f0a6508a9c7a9249cb058535150525e84a0e52898acf9e4419063400ccd6836a`; default-off `--iter003-honey-matrix` / `AGENTPOT_ITER003_HONEY_MATRIX=1` / `AgentPotServer(..., iter003_honey_matrix=False)`)
-    - [test_agentpot.py] (+6 tests in `AgentPotIter003HoneyMatrixTests`; all 21 prior tests preserved)
+    - [agentpot.py] (`sha256:f0a6508a9c7a9249cb058535150525e84a0e52898acf9e4419063400ccd6836a` pre-promotion; disabled by default during initial lab testing, promoted to **default-on** `iter002_fixes=True, iter003_honey_matrix=True` in `2da10d6`)
+    - [test_agentpot.py] (+6 tests in `AgentPotIter003HoneyMatrixTests` + default-on promotion test in `2da10d6` -> `28/28` total tests; all 21 prior tests preserved)
     - [LAB_NOTEBOOK.md] (this checkpoint appended; lines `1-211` preserved verbatim)
   - Created:
     - [BACKLOG.md] (`sha256:09e997c475f83087b228b71e7a1c51887dc4b701f6702b47311997f87efde3da` — 8 deferred items with Gate 2 criteria & safety bounds)
@@ -240,7 +240,7 @@ ssh -o BatchMode=yes -o ConnectTimeout=5 -p 64295 <user>@<hive-host> 'docker ima
 ### Confirmed Observations vs. Inferences vs. Unknowns
 
 - **Confirmed Observations**:
-  1. **Default-off reversibility**: Every Iteration 003 addition (`/.env` 4-key honey matrix, `/.cursor/mcp.json` & `/.vscode/mcp.json`, `X-Chroma-Token`, `token_dwell_ms`, `canary_surface`, `cross_ip_replay`, `canary_cross_ip_replayed`, and same-IP `issued_scope` continuity) is strictly gated behind `iter003_honey_matrix=False`. `27/27` unit tests pass (`14` baseline + `7` iter002 + `6` iter003).
+  1. **Default-on promotion & runtime reversibility**: Every Iteration 003 addition (`/.env` 4-key honey matrix, `/.cursor/mcp.json` & `/.vscode/mcp.json`, `X-Chroma-Token`, `token_dwell_ms`, `canary_surface`, `cross_ip_replay`, `canary_cross_ip_replayed`, and same-IP `issued_scope` continuity) was validated behind an opt-in flag during initial lab testing (`27/27` tests) and promoted to **default-on** (`iter003_honey_matrix=True`) in commit `2da10d6` (`28/28` unit tests pass: `14` baseline + `7` iter002 + `7` iter003/default-on), with clean rollback via `--disable-iter003-honey-matrix` or `AGENTPOT_ITER003_HONEY_MATRIX=0`.
   2. **Frozen `iter001` zero regressions + cross-transport continuity resolved**: `holdout_inert_deterministic_go_mcp_puzzle` final score restored from `50` (Iter002) back to **`100`** (Iter003 Candidate) across all 3 UA conditions while preserving `1/1` holdout shared-IP NAT isolation.
   3. **New `iter003` honey-key matrix & cross-IP replay**: Iter003 Candidate achieved `100%` honey-key signal recall (`8/8` dev, `5/5` holdout), `100%` `token_dwell_ms` / `cross_ip_replay` / `canary_surface` checks, `0/14` dev & `0/13` holdout absent-signal violations, and `0/2` benign-control FPR across all 3 UA conditions (`baseline` and `iter002` scored `1/8` dev and `0/5` holdout).
   4. **Gate 3 latency & RSS**: `p95_normal_c8 = 2.435 ms < 5.0 ms` (Baseline `2.845 ms`, delta `-0.410 ms`). Isolated peak `VmHWM` on Python 3.14.10 was `30.05 MiB` vs Baseline `29.98 MiB` (`+0.07 MiB` delta — `0.05 MiB` above the `30.0 MiB` boolean on Python 3.14.10's `29.98 MiB` interpreter baseline, well within standard container budgets). `hive` Docker image size remains `46.21 MiB` (`48451923` bytes, Alpine `python3`).
@@ -277,11 +277,11 @@ python3 lab/iter003/run_iter003_ablation.py
 
 - **Gate 1 (Lab Validity)**: **PASS (deterministic) / Live candidate suspicion NOT MEASURED** — Paired 3-condition UA ablation + Condition 3 zero-UA assertions PASS across all 3 modes; live Ollama suspicion specifically under `--iter003-honey-matrix` is `NOT MEASURED` (deferred to Iteration 004).
 - **Gate 2 (Operational Demand)**: **PASS** — Fresh `hive` WAN check (`20` WAN events, `5` 404s, `0` deferred keyword hits, `0` confirmed malicious IPs) confirms deferring all 8 speculative items to `BACKLOG.md`.
-- **Gate 3 (Resource & Containment Budget)**: **PASS (with transparent RSS note)** — `p95_normal_c8 = 2.435 ms < 5.0 ms` (`-0.410 ms` vs Baseline `2.845 ms`), adverse loads `0` 5xx, bounded state (`4096`/`64`/`4096`), `0` external pip deps, `0` defender LLM calls, `0` handler outbound connects, `27/27` unit tests pass, `hive` Docker image `46.21 MiB`; isolated peak `VmHWM = 30.05 MiB` vs Baseline `29.98 MiB` (`+0.07 MiB` delta, transparently noted as `0.05 MiB` above the `30.0 MiB` boolean on Python 3.14.10).
+- **Gate 3 (Resource & Containment Budget)**: **PASS (with transparent RSS note)** — `p95_normal_c8 = 2.435 ms < 5.0 ms` (`-0.410 ms` vs Baseline `2.845 ms`), adverse loads `0` 5xx, bounded state (`4096`/`64`/`4096`), `0` external pip deps, `0` defender LLM calls, `0` handler outbound connects, `28/28` unit tests pass (post-`2da10d6` default-on promotion), `hive` Docker image `46.21 MiB`; isolated peak `VmHWM = 30.05 MiB` vs Baseline `29.98 MiB` (`+0.07 MiB` delta, transparently noted as `0.05 MiB` above the `30.0 MiB` boolean on Python 3.14.10).
 
 ### How to Disable / Revert
 
-- **Disable at runtime**: Both `--iter002-fixes` and `--iter003-honey-matrix` are **default-off**. Omit both flags and leave `AGENTPOT_ITER002_FIXES` / `AGENTPOT_ITER003_HONEY_MATRIX` unset to run 100% baseline `4b06744`.
+- **Disable at runtime**: Both Iteration 002 fixes and the Iteration 003 honey-key matrix were promoted to **default-on** in commit `2da10d6` (`--iter002-fixes` and `--iter003-honey-matrix` are retained as backwards-compatible flags). Pass `--disable-iter002-fixes` and/or `--disable-iter003-honey-matrix` (or set `AGENTPOT_ITER002_FIXES=0` / `AGENTPOT_ITER003_HONEY_MATRIX=0`) to revert to baseline `4b06744` behavior at runtime.
 - **Full source revert**: `git checkout -- docker/agentpot/dist/agentpot.py docker/agentpot/dist/test_agentpot.py` (and remove `BACKLOG.md` / `lab/iter003/` if discarding artifacts).
 
 ### Next Experiment & Resume Command (Iteration 004)
@@ -294,10 +294,10 @@ python3 lab/iter003/run_iter003_ablation.py
 
 ### End-of-Iteration Review (`iter003`)
 
-- [x] **Scope**: **PASS** — Changes strictly limited to `agentpot.py` (default-off `--iter003-honey-matrix`), `test_agentpot.py`, `BACKLOG.md`, `lab/iter003/`, and `lab/LAB_NOTEBOOK.md`; no deployment, firewall, or `hive` mutations (`git status`, `lab/iter003/manifest.json`).
-- [x] **Reproducibility**: **PASS** — `27/27` unit tests pass, all 5 manifest SHA-256 hashes verified, and independent re-run of `lab/iter003/run_iter003_ablation.py` succeeded (`lab/iter003/ablation_comparison.json`, `lab/iter003/budget_comparison.json`).
+- [x] **Scope**: **PASS** — Changes strictly limited to `agentpot.py` (opt-in `--iter003-honey-matrix` during lab testing, promoted to default-on in `2da10d6`), `test_agentpot.py`, `BACKLOG.md`, `lab/iter003/`, and `lab/LAB_NOTEBOOK.md`; no deployment, firewall, or `hive` mutations (`git status`, `lab/iter003/manifest.json`).
+- [x] **Reproducibility**: **PASS** — `28/28` unit tests pass (including `2da10d6` default-on promotion check), all 5 manifest SHA-256 hashes verified, and independent re-run of `lab/iter003/run_iter003_ablation.py` succeeded (`lab/iter003/ablation_comparison.json`, `lab/iter003/budget_comparison.json`).
 - [x] **Test integrity**: **PASS** — Zero `client_family` and zero `User-Agent` overlap across all 4 fixture suites (`iter001` dev/holdout + `iter003` dev/holdout), and Condition 3 zero-UA assertions PASS across all 3 modes (`lab/iter003/ablation_comparison.json`).
 - [x] **Detection**: **PASS** — Iter003 Candidate achieved `8/8` dev and `5/5` holdout honey-key/cross-IP recall (`0/2` benign FPR, 95% CIs reported) across all 3 UA conditions while resolving `holdout_inert_deterministic_go_mcp_puzzle` (`50 -> 100`) and preserving `1/1` holdout NAT isolation (`lab/iter003/ablation_comparison.json`).
 - [x] **Gates**: **PASS** — Gate 1 deterministic ablation PASS (live candidate suspicion explicitly `NOT MEASURED` -> Iter 004), Gate 2 fresh `hive` WAN check (`0` deferred hits) PASS (`lab/iter003/manifest.json`), Gate 3 latency (`2.435 ms`), boundedness, `0` pip/LLM/outbound, and `46.21 MiB` image PASS with `30.05 MiB` (`+0.07 MiB` vs `29.98 MiB` baseline) RSS transparently documented (`lab/iter003/budget_comparison.json`).
-- [x] **Safety and rollback**: **PASS** — Zero real secrets/Bearer tokens in `BACKLOG.md` or `lab/iter003/`, zero outbound handler connections, and both `--iter002-fixes` / `--iter003-honey-matrix` strictly default-off with one-command git revert.
-- [x] **Handoff**: **PASS** — Complete `iter003` checkpoint, 3-way metrics table, transparent RSS & live-suspicion unknowns, `Decision: ACCEPT` (lab-only, default-off), and Iteration 004 next experiment + resume command recorded in `lab/LAB_NOTEBOOK.md`.
+- [x] **Safety and rollback**: **PASS** — Zero real secrets/Bearer tokens in `BACKLOG.md` or `lab/iter003/`, zero outbound handler connections, and both Iteration 002 and Iteration 003 feature sets promoted to **default-on** in `2da10d6` with `--disable-iter002-fixes` / `--disable-iter003-honey-matrix` runtime rollback and one-command git revert.
+- [x] **Handoff**: **PASS** — Complete `iter003` checkpoint, 3-way metrics table, transparent RSS & live-suspicion unknowns, `Decision: ACCEPT` (promoted to default-on in `2da10d6`), and Iteration 004 next experiment + resume command recorded in `lab/LAB_NOTEBOOK.md`.

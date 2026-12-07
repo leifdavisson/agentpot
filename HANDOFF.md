@@ -7,14 +7,14 @@
 
 ## 1. Background & Motivation
 
-Telemetry collected on a T-Pot `24.04.1` sensor between `2026-11-30` and `2026-12-06` revealed active internet-wide reconnaissance targeting AI/LLM and Model Context Protocol (MCP) endpoints (`128` targeted events across `Honeyaml` `:3000` and `Suricata`):
-- `POST /mcp` + `GET /sse` sweeps using `python-httpx/0.28.1` (`185.226.197.47`) and sub-second AWS EC2 bursts (`18.97.26.54`, `44.220.188.*`)
-- Ollama `/api/tags` and OpenAI `/v1/models` probes (`39.109.63.250`, `curl/8.4.0`)
+Telemetry collected on a [Telekom Security T-Pot](https://github.com/telekom-security/tpotce) `24.04.1` sensor between `2026-11-30` and `2026-12-06` revealed active internet-wide reconnaissance targeting AI/LLM and [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) endpoints (`128` targeted events across [Honeyaml](https://github.com/mmta/honeyaml) `:3000` and [Suricata](https://suricata.io/)):
+- `POST /mcp` + `GET /sse` sweeps using `python-httpx/0.28.1` (`198.51.100.47`) and sub-second cloud bursts (`198.51.100.54`, `203.0.113.*`) *(redacted WAN scanner IPs)*
+- [Ollama](https://ollama.com/) `/api/tags` and OpenAI `/v1/models` probes (`203.0.113.250`, `curl/8.4.0`) *(redacted WAN scanner IPs)*
 - Automated `/api/mcp`, `/mcp`, `/sse` discovery (`Infrawatch/1.0`)
 
-Currently, T-Pot's `Honeyaml` on port `3000` returns static stub responses (e.g. `201` on `GET /api/tags`) and cannot respond dynamically to JSON-RPC `initialize` → `tools/list` → `tools/call` sequences on `POST /mcp`, causing automated agents and scanners to disconnect after a single probe.
+Currently, T-Pot's [Honeyaml](https://github.com/mmta/honeyaml) on port `3000` returns static stub responses (e.g. `201` on `GET /api/tags`) and cannot respond dynamically to JSON-RPC `initialize` → `tools/list` → `tools/call` sequences on `POST /mcp`, causing automated agents and scanners to disconnect after a single probe.
 
-**AgentPot** solves this while adhering strictly to T-Pot's passive/defensive honeypot design: **zero counter-exploitation / "hack-back" RCE**, using **per-session benign canary breadcrumbs** instead to distinguish dumb wordlist scanners from autonomous LLM/agentic parsers (`agentic_signal`).
+**AgentPot** solves this while adhering strictly to T-Pot's passive/defensive honeypot design: **zero counter-exploitation / "hack-back" RCE**, using **per-session benign canary breadcrumbs** and **default-on Iteration 001–003 honey-key & session-isolation capabilities** (`/.env` 4-key honey matrix, `/.cursor/mcp.json` & `/.vscode/mcp.json` IDE MCP bait, `stg_`/`dbg_` diagnostic token replay, `intent_verdict`, `agentic_signals`, `token_dwell_ms`, `cross_ip_replay`, and NAT-safe session scoping) to distinguish dumb wordlist scanners from autonomous LLM/agentic parsers.
 
 ---
 
@@ -22,13 +22,13 @@ Currently, T-Pot's `Honeyaml` on port `3000` returns static stub responses (e.g.
 
 | Component | Path | Status |
 |---|---|---|
-| Core Honeypot Server | `docker/agentpot/dist/agentpot.py` | Implemented & unit-tested (zero external deps, Python 3 stdlib) |
-| Automated Test Suite | `docker/agentpot/dist/test_agentpot.py` | Implemented (`9` tests covering MCP lifecycle/clientInfo, compliance-by-schema self-ID, JS→403 header escalation, `pip`/`git` traps, AI discovery manifests, Ollama/OpenAI schemas, ES mapping safety) |
+| Core Honeypot Server | `docker/agentpot/dist/agentpot.py` | Implemented & unit-tested (zero external deps, Python 3 stdlib; Iteration 001–003 MCP/NAT fixes & honey-key matrix **default-on**, with `--disable-iter002-fixes` / `--disable-iter003-honey-matrix` rollback switches) |
+| Automated Test Suite | `docker/agentpot/dist/test_agentpot.py` | Implemented (**`28` tests** covering MCP lifecycle/clientInfo, compliance-by-schema self-ID & `stg_`/`dbg_` token replay, `.env` 4-key honey matrix & `/.cursor/mcp.json` + `/.vscode/mcp.json` bait, cross-IP replay, NAT-safe session isolation, JS→403 header escalation, `pip`/`git` traps, AI discovery manifests, Ollama/OpenAI schemas, ES mapping safety) |
 | Hardened Container | `docker/agentpot/Dockerfile` & `docker-compose.yml` | Implemented (`alpine:3.21`, non-root UID `2000`, `read_only: true`, `cap_drop: ALL`, `HEALTHCHECK`, `${TPOT_DATA_PATH:-/data}`) |
-| Logstash Pipeline | `tpot-integration/logstash_agentpot.conf` | Ready to merge into `tpotce/docker/elk/logstash/dist/logstash.conf` |
-| Suricata Rules | `tpot-integration/suricata_agentic.rules` | Ready (`SID 9100001–9100007`) for ARTEX/Norma/HexStrike/MCP/Ollama/AI discovery manifests |
-| Kibana 9.3.5 Dashboard | `tpot-integration/kibana_agentpot_dashboard.ndjson` | Generated via standalone `tpot-integration/build_kibana_agentpot_dashboard.py` (`12` Lens panels) |
-| Static Honeyaml Fallback | `tpot-integration/honeyaml_ai_routes.yml` | Ready if static-only routes on `:3000` are desired first |
+| [Elastic Logstash](https://www.elastic.co/logstash) Pipeline | `tpot-integration/logstash_agentpot.conf` | Ready to merge into `tpotce/docker/elk/logstash/dist/logstash.conf` |
+| [Suricata](https://suricata.io/) Rules | `tpot-integration/suricata_agentic.rules` | Ready (`SID 9100001–9100007`) for ARTEX/Norma/HexStrike/MCP/Ollama/AI discovery manifests |
+| [Elastic Kibana](https://www.elastic.co/kibana) 9.3.5 Dashboard | `tpot-integration/kibana_agentpot_dashboard.ndjson` | Generated via standalone `tpot-integration/build_kibana_agentpot_dashboard.py` (**`16` Lens panels**) |
+| Static [Honeyaml](https://github.com/mmta/honeyaml) Fallback | `tpot-integration/honeyaml_ai_routes.yml` | Ready if static-only routes on `:3000` are desired first |
 
 ---
 
@@ -81,4 +81,4 @@ Before opening a PR against [telekom-security/tpotce](https://github.com/telekom
 - [ ] Decide upstream port assignment (default `11434` for Ollama/LLM/MCP alongside `Honeyaml:3000`, or check maintainer preference via GitHub Issue/Discussion first).
 - [ ] Add `AgentPot` to T-Pot's `logstash.conf`, `tpot.yml` / compose profiles, and `ewsposter` / `kibana` saved objects if requested by maintainers.
 - [ ] Include captured sanitized field logs in the PR description demonstrating real-world WAN MCP/LLM capture without false positives.
-- [ ] Preserve **GNU AGPLv3** licensing and direct backlinks to [Model Context Protocol](https://modelcontextprotocol.io/) and [Suricata](https://suricata.io/).
+- [ ] Preserve **[GNU AGPLv3](https://www.gnu.org/licenses/agpl-3.0.en.html)** licensing and direct backlinks to [Model Context Protocol](https://modelcontextprotocol.io/), [Ollama](https://ollama.com/), [Honeyaml](https://github.com/mmta/honeyaml), [Elastic Kibana](https://www.elastic.co/kibana), and [Suricata](https://suricata.io/).

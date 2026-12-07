@@ -279,7 +279,7 @@ def build_agentpot_dashboard() -> dict:
             "AgentPot Total Events",
             {"x": 0, "y": 0, "w": 12, "h": 7},
             "Events",
-            description="Total HTTP, MCP, LLM, and RAG decoy requests logged by AgentPot across ports 4000, 8000, and 11434.",
+            description="Total HTTP, MCP, LLM, and RAG decoy requests logged by AgentPot across ports 3000, 4000, 8000, and 11434.",
         ),
         metric_panel(
             "p-ag-ips",
