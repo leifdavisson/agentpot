@@ -9,7 +9,7 @@
 
 Telemetry collected on a [Telekom Security T-Pot](https://github.com/telekom-security/tpotce) `24.04.1` sensor between `2026-11-30` and `2026-12-06` revealed active internet-wide reconnaissance targeting AI/LLM and [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) endpoints (`128` targeted events across [Honeyaml](https://github.com/mmta/honeyaml) `:3000` and [Suricata](https://suricata.io/)):
 - `POST /mcp` + `GET /sse` sweeps using `python-httpx/0.28.1` (`198.51.100.47`) and sub-second cloud bursts (`198.51.100.54`, `203.0.113.*`) *(redacted WAN scanner IPs)*
-- [Ollama](https://ollama.com/) `/api/tags` and OpenAI `/v1/models` probes (`203.0.113.250`, `curl/8.4.0`) *(redacted WAN scanner IPs)*
+- [Ollama](https://ollama.com/) `/api/tags` and [OpenAI](https://platform.openai.com/docs/api-reference) `/v1/models` probes (`203.0.113.250`, `curl/8.4.0`) *(redacted WAN scanner IPs)*
 - Automated `/api/mcp`, `/mcp`, `/sse` discovery (`Infrawatch/1.0`)
 
 Currently, T-Pot's [Honeyaml](https://github.com/mmta/honeyaml) on port `3000` returns static stub responses (e.g. `201` on `GET /api/tags`) and cannot respond dynamically to JSON-RPC `initialize` → `tools/list` → `tools/call` sequences on `POST /mcp`, causing automated agents and scanners to disconnect after a single probe.
@@ -23,7 +23,7 @@ Currently, T-Pot's [Honeyaml](https://github.com/mmta/honeyaml) on port `3000` r
 | Component | Path | Status |
 |---|---|---|
 | Core Honeypot Server | `docker/agentpot/dist/agentpot.py` | Implemented & unit-tested (zero external deps, Python 3 stdlib; Iteration 001–003 MCP/NAT fixes & honey-key matrix **default-on**, with `--disable-iter002-fixes` / `--disable-iter003-honey-matrix` rollback switches) |
-| Automated Test Suite | `docker/agentpot/dist/test_agentpot.py` | Implemented (**`28` tests** covering MCP lifecycle/clientInfo, compliance-by-schema self-ID & `stg_`/`dbg_` token replay, `.env` 4-key honey matrix & `/.cursor/mcp.json` + `/.vscode/mcp.json` bait, cross-IP replay, NAT-safe session isolation, JS→403 header escalation, `pip`/`git` traps, AI discovery manifests, Ollama/OpenAI schemas, ES mapping safety) |
+| Automated Test Suite | `docker/agentpot/dist/test_agentpot.py` | Implemented (**`28` tests** covering MCP lifecycle/clientInfo, compliance-by-schema self-ID & `stg_`/`dbg_` token replay, `.env` 4-key honey matrix & `/.cursor/mcp.json` + `/.vscode/mcp.json` bait, cross-IP replay, NAT-safe session isolation, JS→403 header escalation, `pip`/`git` traps, AI discovery manifests, [Ollama](https://ollama.com/)/[OpenAI](https://platform.openai.com/docs/api-reference) schemas, ES mapping safety) |
 | Hardened Container | `docker/agentpot/Dockerfile` & `docker-compose.yml` | Implemented (`alpine:3.21`, non-root UID `2000`, `read_only: true`, `cap_drop: ALL`, `HEALTHCHECK`, `${TPOT_DATA_PATH:-/data}`) |
 | [Elastic Logstash](https://www.elastic.co/logstash) Pipeline | `tpot-integration/logstash_agentpot.conf` | Ready to merge into `tpotce/docker/elk/logstash/dist/logstash.conf` |
 | [Suricata](https://suricata.io/) Rules | `tpot-integration/suricata_agentic.rules` | Ready (`SID 9100001–9100007`) for ARTEX/Norma/HexStrike/MCP/Ollama/AI discovery manifests |
@@ -46,7 +46,7 @@ In stock T-Pot, **`Honeyaml`** binds host port **`3000`** (`3000:8080`). Overnig
 ### Safety & Security Guardrails (Critical for Upstream T-Pot PR)
 - **No offensive counter-exploitation:** Never add prompt injections, poisoned git repos, or RCE payloads targeting the caller's environment.
 - **Bounded memory & request caps:** `MAX_BODY_BYTES = 1 MiB` and `CanaryTracker(max_entries=4096)` prevent OOM under flood scans.
-- **Container hardening:** Keep `read_only: true`, `cap_drop: ["ALL"]`, `no-new-privileges:true`, and non-root `agentpot` user.
+- **Container hardening:** Keep `read_only: true`, `cap_drop: ["ALL"]`, `no-new-privileges:true`, and non-root `agentpot` user (UID/GID `2000`) on the `agentpot` runtime service (standalone `docker-compose.yml` pairs it with a one-shot `agentpot-init` helper holding only `CAP_CHOWN` on `/var/log/agentpot` for fresh hosts).
 
 ---
 
@@ -54,9 +54,9 @@ In stock T-Pot, **`Honeyaml`** binds host port **`3000`** (`3000:8080`). Overnig
 
 1. **Copy project to your T-Pot host (`192.0.2.10:64295`):**
    - Copy `docker/agentpot/` into `~/tpotce/docker/agentpot/`.
-   - Create `${TPOT_DATA_PATH}/agentpot/log` with ownership matching UID/GID `2000` (`chown -R 2000:2000 ~/tpotce/data/agentpot`).
+   - Create `${TPOT_DATA_PATH}/agentpot/log` with ownership matching UID/GID `2000` (`mkdir -p ~/tpotce/data/agentpot/log && chown 2000:2000 ~/tpotce/data/agentpot/log`).
 2. **Wire Docker Compose & Logstash:**
-   - Add the `agentpot` service from `docker/agentpot/docker-compose.yml` to `~/tpotce/docker-compose.yml` (and move `honeyaml` to `3001:8080` if using Option A).
+   - Merge both `agentpot-init` and `agentpot` from `docker/agentpot/docker-compose.yml` into `~/tpotce/docker-compose.yml` (adjusting `build:` to `./docker/agentpot`), **or** merge `agentpot` alone and drop its `depends_on: agentpot-init` block since Step 1 pre-applied `chown 2000:2000` (and move `honeyaml` to `3001:8080` if using Option A).
    - Merge `tpot-integration/logstash_agentpot.conf` into `~/tpotce/docker/elk/logstash/dist/logstash.conf` (place the `filter` block before T-Pot's shared `geoip` / `ip_rep` filters) and bind-mount it into `logstash` if not rebuilding the ELK image.
 3. **Add Suricata Rules & Kibana Dashboard:**
    - Stage `tpot-integration/suricata_agentic.rules` for Suricata if cross-port detection is desired.
@@ -64,7 +64,10 @@ In stock T-Pot, **`Honeyaml`** binds host port **`3000`** (`3000:8080`). Overnig
 4. **Rebuild & Smoke-Test:**
    ```bash
    cd ~/tpotce && docker compose build agentpot
-   docker compose up -d --no-deps honeyaml agentpot logstash
+   # If both agentpot-init and agentpot were merged into docker-compose.yml:
+   docker compose up -d agentpot-init agentpot && docker compose up -d --no-deps honeyaml logstash
+   # (Or, if depends_on was dropped after manual chown 2000:2000 in Step 1:
+   #  docker compose up -d --no-deps honeyaml agentpot logstash)
    # Verify live MCP initialize against port 3000 (or 11434):
    curl -s -X POST http://192.0.2.10:3000/mcp -H 'Content-Type: application/json' \
      -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}'
