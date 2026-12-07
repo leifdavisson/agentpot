@@ -8,4 +8,6 @@ venv/
 .env
 .env.*
 lab/results/
+lab/iter*/ablation_results.json
+lab/iter*/ablation_comparison.json
 .DS_Store

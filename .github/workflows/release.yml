@@ -1,0 +1,123 @@
+# License: GNU AGPLv3 (https://www.gnu.org/licenses/agpl-3.0.en.html)
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    name: Release Gate — Unit Tests & Drift Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Bytecode compile all Python sources
+        run: python3 -m py_compile docker/agentpot/dist/*.py tpot-integration/*.py lab/*.py lab/iter*/*.py
+
+      - name: Run unit test suite
+        run: python3 -m unittest discover -s docker/agentpot/dist -v
+
+      - name: Verify clean-CWD module import
+        run: cd /tmp && PYTHONPATH="$GITHUB_WORKSPACE/docker/agentpot/dist" python3 -c "import agentpot; print('import ok')"
+
+      - name: Verify Kibana NDJSON dashboard has zero drift
+        run: |
+          python3 tpot-integration/build_kibana_agentpot_dashboard.py
+          git diff --exit-code tpot-integration/kibana_agentpot_dashboard.ndjson
+
+  publish-ghcr:
+    name: Multi-Arch GHCR Build, Push & Provenance
+    needs: unit-tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      attestations: write
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Normalize GHCR image name
+        id: image-meta
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: echo "name=ghcr.io/${OWNER,,}/agentpot" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata and semver tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.image-meta.outputs.name }}
+          flavor: |
+            latest=auto
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
+            type=raw,value=${{ github.ref_name }},enable=${{ !startsWith(github.ref, 'refs/tags/v') }}
+
+      - name: Build and push multi-arch image (linux/amd64, linux/arm64)
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: docker/agentpot
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ steps.image-meta.outputs.name }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+  github-release:
+    name: Create GitHub Release & Upload T-Pot Assets
+    needs: [unit-tests, publish-ghcr]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create GitHub Release with T-Pot integration assets
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            tpot-integration/kibana_agentpot_dashboard.ndjson
+            tpot-integration/logstash_agentpot.conf
+            tpot-integration/suricata_agentic.rules
+            tpot-integration/honeyaml_ai_routes.yml
