@@ -18,13 +18,13 @@ Please report vulnerabilities privately through **[GitHub Security Advisories](h
 1. Navigate to the **Security** tab of this repository on [GitHub](https://github.com/).
 2. Click **Advisories** → **Report a vulnerability** to open a private security advisory draft.
 3. Include:
-   - Affected version or commit SHA and deployment mode (standalone [Python](https://www.python.org/) process, [Docker](https://www.docker.com/) Compose, or [Telekom Security T-Pot](https://github.com/telekom-security/tpotce) stack).
-   - Minimal, reproducible proof-of-concept request(s) (for example, a `curl` command or raw HTTP payload).
+   - Affected version or commit SHA and deployment mode (standalone [Python](https://www.python.org/) process, [Docker](https://www.docker.com/) / [Docker Compose](https://docs.docker.com/compose/), or [Telekom Security T-Pot](https://github.com/telekom-security/tpotce) stack).
+   - Minimal, reproducible proof-of-concept request(s) (for example, a [`curl`](https://curl.se/) command or raw HTTP payload).
    - Concrete security impact (such as remote denial of service, memory/file-descriptor exhaustion, JSONL log injection/forgery, container sandbox escape, or systematic evasion of telemetry logging).
 
 ### What Is In Scope for Vulnerability Reports
 
-Because AgentPot intentionally emulates exposed [Model Context Protocol](https://modelcontextprotocol.io/) (MCP), [Ollama](https://ollama.com/), and [OpenAI](https://platform.openai.com/docs/api-reference)-compatible services using synthetic decoy data, returning realistic fake credentials (such as honey `.env` keys or staging tokens) is expected sensor behavior—not a vulnerability. High-priority security issues include:
+Because AgentPot intentionally emulates exposed [Model Context Protocol](https://modelcontextprotocol.io/) (MCP), [Ollama](https://ollama.com/), [OpenAI](https://platform.openai.com/docs/api-reference)-compatible, [LiteLLM](https://github.com/BerriAI/litellm), [Open WebUI](https://openwebui.com/), [ChromaDB](https://github.com/chroma-core/chroma), and [Qdrant](https://qdrant.tech/) services using synthetic decoy data, returning realistic fake credentials (such as honey `.env` keys or staging tokens) is expected sensor behavior—not a vulnerability. High-priority security issues include:
 
 - Unbounded memory, CPU, disk, or socket exhaustion triggerable over the network.
 - Unhandled exceptions that terminate the listener loop or corrupt structured JSONL output.
@@ -43,7 +43,7 @@ AgentPot is a **strictly passive, low-interaction deception sensor** built for [
 In deliberate contrast to offensive or "active defense" counter-exploitation honeypots that attempt to compromise, hijack, or poison probing agents, AgentPot enforces an unconditional **No Hack-Back** boundary:
 
 - **Zero Shell or Code Execution:** AgentPot never invokes shells, subprocesses, `eval`/`exec`, or dynamic imports in response to network traffic. Every MCP `tools/call` and HTTP route returns deterministic, in-memory synthetic structures.
-- **Zero Real Host File Access:** AgentPot reads zero host files and exposes zero host environment secrets. Decoy surfaces (`/.env*`, `/.cursor/mcp.json`, `/.vscode/mcp.json`, `/openapi.json`, `/.git/HEAD`) are generated entirely from static templates and per-session in-memory canary tokens.
+- **Zero Real Host File Access:** AgentPot reads zero host files and exposes zero host environment secrets. Decoy surfaces (`/.env*`, [Cursor](https://www.cursor.com/) `/.cursor/mcp.json`, [Visual Studio Code](https://code.visualstudio.com/) `/.vscode/mcp.json`, [OpenAPI](https://www.openapis.org/) `/openapi.json`, `/.git/HEAD`) are generated entirely from static templates and per-session in-memory canary tokens.
 - **Zero Outbound Network Connections:** The sensor initiates zero outbound TCP/UDP/HTTP connections, webhooks, DNS callbacks, or live LLM backend queries—preventing SSRF amplification and eliminating third-party API abuse.
 - **Zero Prompt-Injection, Poisoned-Repo, or RCE Payloads:** AgentPot serves zero adversarial prompt-injection instructions, zero poisoned [Git](https://git-scm.com/) objects, zero malicious Python wheels/tarballs ([PEP 503](https://peps.python.org/pep-0503/) `/simple/` returns inert `404` responses solely to capture [`pip`](https://pip.pypa.io/) `User-Agent` metadata), and zero remote-code-execution payloads.
 - **Zero Counter-Exploitation ("Hack-Back"):** AgentPot never retaliates against, exploits, or alters remote callers, scanners, or autonomous agents. Compliance-by-schema attribution (`issue_staging_token` and `/api/v1/debug/session`) relies strictly on standard API parameter schemas rather than adversarial control-flow hijacking.
@@ -69,4 +69,5 @@ In addition to application-level passivity, the [Alpine Linux](https://alpinelin
 - **Protocol Specification:** [Model Context Protocol (MCP)](https://modelcontextprotocol.io/)
 - **Emulated Local LLM API Reference:** [Ollama](https://ollama.com/)
 - **Emulated Chat/Models API Reference:** [OpenAI](https://platform.openai.com/docs/api-reference)
+- **Emulated Gateway, UI & Vector Surfaces:** [LiteLLM](https://github.com/BerriAI/litellm), [Open WebUI](https://openwebui.com/), [ChromaDB](https://github.com/chroma-core/chroma), and [Qdrant](https://qdrant.tech/)
 - **Private Vulnerability Reporting Guide:** [GitHub Security Advisories](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability)
