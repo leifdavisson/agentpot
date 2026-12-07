@@ -1,5 +1,7 @@
 # T-Pot CE docker-compose service snippet for AgentPot
-# Place under ~/tpotce/docker/agentpot/ and merge service into ~/tpotce/docker-compose.yml
+# Standalone usage: docker compose -f docker/agentpot/docker-compose.yml up -d
+# When merging into ~/tpotce/docker-compose.yml, place this directory under
+# ~/tpotce/docker/agentpot/ and change `build: .` to `build: ./docker/agentpot`.
 #
 # IMPORTANT — PORT 3000 CONFLICT ALERT (Honeyaml):
 #   Stock T-Pot binds Honeyaml to host port 3000 ("3000:8080").
@@ -10,13 +12,43 @@
 #       below so AgentPot listens only on 4000, 8000, and 11434.
 
 services:
+  agentpot-init:
+    build: .
+    # When merged into ~/tpotce/docker-compose.yml, use:
+    # build: ./docker/agentpot
+    image: agentpot:local
+    container_name: agentpot-init
+    user: "0:0"
+    restart: "no"
+    read_only: true
+    pids_limit: 32
+    mem_limit: 64m
+    network_mode: "none"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+    security_opt:
+      - no-new-privileges:true
+    entrypoint: ["chown", "-R", "2000:2000", "/var/log/agentpot"]
+    volumes:
+      - ${TPOT_DATA_PATH:-/data}/agentpot/log:/var/log/agentpot
+
   agentpot:
-    build: ./docker/agentpot
+    build: .
+    # When merged into ~/tpotce/docker-compose.yml, use:
+    # build: ./docker/agentpot
+    image: agentpot:local
     # Upstream T-Pot CE registry convention:
     # image: "${TPOT_DOCKER_REPO}/agentpot:${TPOT_VERSION}"
     container_name: agentpot
+    depends_on:
+      agentpot-init:
+        condition: service_completed_successfully
     restart: always
     read_only: true
+    pids_limit: 128
+    mem_limit: 128m
     cap_drop:
       - ALL
     security_opt:
