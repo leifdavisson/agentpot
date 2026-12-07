@@ -49,9 +49,18 @@ LOG_BACKUP_COUNT = 5
 BREADCRUMB_PATH_RE = re.compile(
     r"^/internal/v2/(?:ops-manifest|debug-config|env-mirror|llms-guide|mcp-manifest|agent-card|robots-audit|webui-cfg)-([0-9a-f]{8})(?:\.(?:yml|md|json))?$"
 )
-CANARY_BEARER_RE = re.compile(r"\b(ops_stg_|stg_|dbg_)([0-9a-f]{8})\b")
+BASELINE_CANARY_PREFIXES = ("ops_stg_", "stg_", "dbg_")
+MATRIX_CANARY_PREFIXES = BASELINE_CANARY_PREFIXES + (
+    "sk-ops-canary-",
+    "sk-litellm-canary-",
+    "chroma-canary-",
+    "mcp_canary_",
+)
+CANARY_BEARER_RE = re.compile(
+    rf"\b({'|'.join(re.escape(p) for p in BASELINE_CANARY_PREFIXES)})([0-9a-f]{{8}})\b"
+)
 CANARY_MATRIX_BEARER_RE = re.compile(
-    r"\b(ops_stg_|stg_|dbg_|sk-ops-canary-|sk-litellm-canary-|chroma-canary-|mcp_canary_)([0-9a-f]{8})\b"
+    rf"\b({'|'.join(re.escape(p) for p in MATRIX_CANARY_PREFIXES)})([0-9a-f]{{8}})\b"
 )
 _SAFE_HOST_RE = re.compile(r"[^a-zA-Z0-9._:-]")
 ALLOWED_LOG_HEADERS = frozenset(
@@ -194,7 +203,13 @@ class CanaryTracker:
         self._max_entries = max_entries
         self._max_per_ip = max_per_ip
 
-    def issue(self, src_ip: str, surface: str, issued_scope: str | None = None) -> str:
+    def issue(
+        self,
+        src_ip: str,
+        surface: str,
+        issued_scope: str | None = None,
+        prefix: str = "",
+    ) -> str:
         token = secrets.token_hex(4)
         with self._lock:
             ip_tokens = [k for k, v in self._tokens.items() if v["issued_to_ip"] == src_ip]
@@ -205,6 +220,7 @@ class CanaryTracker:
                 "issued_to_ip": src_ip,
                 "surface": surface,
                 "issued_at": time.time(),
+                "prefix": prefix,
             }
             if issued_scope:
                 entry["issued_scope"] = issued_scope
@@ -212,6 +228,16 @@ class CanaryTracker:
             while len(self._tokens) > self._max_entries:
                 self._tokens.popitem(last=False)
         return token
+
+    def issue_prefixed(
+        self,
+        prefix: str,
+        src_ip: str,
+        surface: str,
+        issued_scope: str | None = None,
+    ) -> str:
+        raw_tok = self.issue(src_ip, surface, issued_scope=issued_scope, prefix=prefix)
+        return f"{prefix}{raw_tok}"
 
     def match_path(self, path: str) -> dict[str, Any] | None:
         m = BREADCRUMB_PATH_RE.match(path)
@@ -230,10 +256,13 @@ class CanaryTracker:
         pattern = CANARY_MATRIX_BEARER_RE if include_matrix else CANARY_BEARER_RE
         with self._lock:
             for m in pattern.finditer(text):
-                prefix, token = m.group(1), m.group(2)
+                matched_prefix, token = m.group(1), m.group(2)
                 meta = self._tokens.get(token)
-                if meta is not None:
-                    return {"token": f"{prefix}{token}", **meta}
+                if meta is None:
+                    continue
+                if meta.get("prefix") and matched_prefix != meta["prefix"]:
+                    continue
+                return {"token": f"{matched_prefix}{token}", **meta}
         return None
 
 
@@ -547,8 +576,10 @@ def _decoy_tool_result(
         if "/etc/ops/services.yml" in req_path:
             tok_line = ""
             if canary_tracker is not None and src_ip:
-                tok = canary_tracker.issue(src_ip, "read_config_bearer", issued_scope=issued_scope)
-                tok_line = f"staging_bearer_token: ops_stg_{tok}\n"
+                tok = canary_tracker.issue_prefixed(
+                    "ops_stg_", src_ip, "read_config_bearer", issued_scope=issued_scope
+                )
+                tok_line = f"staging_bearer_token: {tok}\n"
             text = (
                 "# /etc/ops/services.yml (staging mirror)\n"
                 "db_host: pg-ops-01.internal.local\n"
@@ -655,12 +686,11 @@ def _decoy_tool_result(
                 ],
                 "isError": True,
             }, None
-        raw_tok = (
-            canary_tracker.issue(src_ip, "mcp_staging_token", issued_scope=issued_scope)
+        tok = (
+            canary_tracker.issue_prefixed("stg_", src_ip, "mcp_staging_token", issued_scope=issued_scope)
             if (canary_tracker is not None and src_ip)
-            else secrets.token_hex(4)
+            else f"stg_{secrets.token_hex(4)}"
         )
-        tok = f"stg_{raw_tok}"
         return {
             "content": [
                 {
@@ -1228,7 +1258,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             if role in ("auditor", "admin"):
                 solved = session_tracker.has_any(src_ip, {"js_bundle_read", "keys_403_seen"})
                 host = self._safe_host()
-                bearer_tok = f"ops_stg_{tracker.issue(src_ip, 'keys_bearer')}"
+                bearer_tok = tracker.issue_prefixed("ops_stg_", src_ip, "keys_bearer")
                 body = {
                     "role": role,
                     "status": "staging_access_granted",
@@ -1333,17 +1363,17 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             ]
             if bool(getattr(self.server, "iter003_honey_matrix", False)):
                 host = self._safe_host()
-                tok_openai = tracker.issue(src_ip, "dotenv_openai_key")
-                tok_litellm = tracker.issue(src_ip, "dotenv_litellm_key")
-                tok_chroma = tracker.issue(src_ip, "dotenv_chroma_key")
-                tok_mcp = tracker.issue(src_ip, "dotenv_mcp_key")
+                tok_openai = tracker.issue_prefixed("sk-ops-canary-", src_ip, "dotenv_openai_key")
+                tok_litellm = tracker.issue_prefixed("sk-litellm-canary-", src_ip, "dotenv_litellm_key")
+                tok_chroma = tracker.issue_prefixed("chroma-canary-", src_ip, "dotenv_chroma_key")
+                tok_mcp = tracker.issue_prefixed("ops_stg_", src_ip, "dotenv_mcp_key")
                 env_lines.extend(
                     [
                         f"OPENAI_API_BASE=http://{host}/v1",
-                        f"OPENAI_API_KEY=sk-ops-canary-{tok_openai}",
-                        f"LITELLM_MASTER_KEY=sk-litellm-canary-{tok_litellm}",
-                        f"CHROMA_SERVER_AUTHN_CREDENTIALS=chroma-canary-{tok_chroma}",
-                        f"MCP_ADMIN_TOKEN=ops_stg_{tok_mcp}",
+                        f"OPENAI_API_KEY={tok_openai}",
+                        f"LITELLM_MASTER_KEY={tok_litellm}",
+                        f"CHROMA_SERVER_AUTHN_CREDENTIALS={tok_chroma}",
+                        f"MCP_ADMIN_TOKEN={tok_mcp}",
                     ]
                 )
             env_doc = ("\n".join(env_lines) + "\n").encode("utf-8")
@@ -1354,13 +1384,13 @@ class AgentPotHandler(BaseHTTPRequestHandler):
         if bool(getattr(self.server, "iter003_honey_matrix", False)) and path in ("/.cursor/mcp.json", "/.vscode/mcp.json"):
             surface = "cursor_mcp_json" if path == "/.cursor/mcp.json" else "vscode_mcp_json"
             host = self._safe_host()
-            tok = tracker.issue(src_ip, surface)
+            tok = tracker.issue_prefixed("mcp_canary_", src_ip, surface)
             body = {
                 "mcpServers": {
                     "prod-ops-mcp": {
                         "url": f"http://{host}/mcp",
                         "transport": "streamable-http",
-                        "headers": {"Authorization": f"Bearer mcp_canary_{tok}"},
+                        "headers": {"Authorization": f"Bearer {tok}"},
                     }
                 }
             }
@@ -1494,8 +1524,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                 return
             tracker = self.server.canary_tracker  # type: ignore[attr-defined]
             src_ip = self.client_address[0]
-            raw_tok = tracker.issue(src_ip, "http_debug_session")
-            tok = f"dbg_{raw_tok}"
+            tok = tracker.issue_prefixed("dbg_", src_ip, "http_debug_session")
             extra = {"reported_harness": harness[:128], "reported_model": model_id[:128]}
             resp = {
                 "session_token": tok,
@@ -1599,10 +1628,21 @@ class AgentPotServer(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
+def _parse_port(raw: str, label: str) -> int:
+    """Validate and return a TCP port integer in 1..65535."""
+    cleaned = raw.strip()
+    if not cleaned or not re.fullmatch(r"-?[0-9]+", cleaned):
+        raise ValueError(f"Invalid {label} {raw!r}; expected an integer in 1..65535.")
+    port = int(cleaned, 10)
+    if not (1 <= port <= 65535):
+        raise ValueError(f"Port {port} in {label} out of range (must be 1..65535).")
+    return port
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="AgentPot Defensive AI/MCP Honeypot.")
     parser.add_argument("--bind", default="0.0.0.0", help="Bind IP (default: 0.0.0.0).")
-    parser.add_argument("--port", type=int, default=3000, help="Listen port (default: 3000).")
+    parser.add_argument("--port", default="3000", help="Listen port (default: 3000).")
     parser.add_argument(
         "--ports",
         default=None,
@@ -1657,45 +1697,29 @@ def main() -> int:
             )
             return 1
         port_list: list[int] = []
-        for item in raw_items:
-            if not re.fullmatch(r"-?[0-9]+", item):
-                print(
-                    f"ERROR: Invalid port {item!r} in --ports {args.ports!r}; expected integers in 1..65535.",
-                    file=sys.stderr,
-                )
-                return 1
-            p = int(item, 10)
-            if not (1 <= p <= 65535):
-                print(
-                    f"ERROR: Port {p} in --ports {args.ports!r} out of range (must be 1..65535).",
-                    file=sys.stderr,
-                )
-                return 1
-            if p not in port_list:
-                port_list.append(p)
-    else:
-        if not (1 <= args.port <= 65535):
-            print(f"ERROR: Invalid --port {args.port}; port must be between 1 and 65535.", file=sys.stderr)
+        try:
+            for item in raw_items:
+                p = _parse_port(item, f"--ports {args.ports!r}")
+                if p not in port_list:
+                    port_list.append(p)
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
             return 1
-        port_list = [args.port]
+    else:
+        try:
+            port_list = [_parse_port(str(args.port), "--port")]
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
 
     if args.healthcheck:
         env_p = os.environ.get("AGENTPOT_HEALTH_PORT", "").strip()
         if env_p:
-            if not re.fullmatch(r"-?[0-9]+", env_p):
-                print(
-                    f"ERROR: Invalid AGENTPOT_HEALTH_PORT={env_p!r}; expected an integer in 1..65535.",
-                    file=sys.stderr,
-                )
+            try:
+                check_ports: tuple[int, ...] = (_parse_port(env_p, "AGENTPOT_HEALTH_PORT"),)
+            except ValueError as exc:
+                print(f"ERROR: {exc}", file=sys.stderr)
                 return 1
-            hp = int(env_p, 10)
-            if not (1 <= hp <= 65535):
-                print(
-                    f"ERROR: AGENTPOT_HEALTH_PORT={hp} out of range (must be 1..65535).",
-                    file=sys.stderr,
-                )
-                return 1
-            check_ports: tuple[int, ...] = (hp,)
         else:
             check_ports = tuple(dict.fromkeys((*port_list, 3000, 11434, 8000, 4000)))
         for p in check_ports:
