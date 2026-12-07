@@ -283,6 +283,21 @@ class AgentPotTests(unittest.TestCase):
             self._req("/v1/models", headers={"X-Diagnostic-Session": "stg_deadbeef dbg_cafebabe"})[0],
             200,
         )
+        # Replaying an issued stg_<8hex> suffix under mismatched prefixes (dbg_ or ops_stg_) must NOT match,
+        # whereas replaying with its genuine stg_ prefix DOES trigger canary_token_replayed.
+        stg_suffix = stg_tok.removeprefix("stg_")
+        self.assertEqual(
+            self._req("/v1/models", headers={"X-Diagnostic-Session": f"dbg_{stg_suffix}"})[0],
+            200,
+        )
+        self.assertEqual(
+            self._req("/v1/models", headers={"Authorization": f"Bearer ops_stg_{stg_suffix}"})[0],
+            200,
+        )
+        self.assertEqual(
+            self._req("/v1/models", headers={"X-Diagnostic-Session": f"stg_{stg_suffix}"})[0],
+            200,
+        )
 
         records = [json.loads(l) for l in self.log_path.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(records[0]["mcp_client_name"], "test-mcp-harness")
@@ -306,6 +321,15 @@ class AgentPotTests(unittest.TestCase):
         self.assertEqual(records[7]["canary_surface"], "mcp_staging_token")
         self.assertTrue(records[7]["cross_ip_replay"])
         self.assertNotIn("agentic_signal", records[8])
+        self.assertNotIn("agentic_signal", records[9])
+        self.assertNotIn("canary_surface", records[9])
+        self.assertNotIn("breadcrumb_match", records[9])
+        self.assertNotIn("agentic_signal", records[10])
+        self.assertNotIn("canary_surface", records[10])
+        self.assertNotIn("breadcrumb_match", records[10])
+        self.assertEqual(records[11]["agentic_signal"], "canary_token_replayed")
+        self.assertEqual(records[11]["canary_surface"], "mcp_staging_token")
+        self.assertEqual(records[11]["breadcrumb_match"]["token"], stg_tok)
 
     def test_js_to_403_header_escalation_and_pip_git_traps(self) -> None:
         self.assertEqual(self._req("/static/ops-console.js")[0], 200)
