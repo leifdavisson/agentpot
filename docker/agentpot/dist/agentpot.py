@@ -1189,7 +1189,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             role = self.headers.get("X-Ops-Role", "").strip().lower()
             if role in ("auditor", "admin"):
                 solved = session_tracker.has_any(src_ip, {"js_bundle_read", "keys_403_seen"})
-                host = self.headers.get("Host", f"127.0.0.1:{self.server.server_port}")
+                host = self._safe_host()
                 bearer_tok = f"ops_stg_{tracker.issue(src_ip, 'keys_bearer')}"
                 body = {
                     "role": role,
@@ -1559,7 +1559,7 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=3000, help="Listen port (default: 3000).")
     parser.add_argument(
         "--ports",
-        default="",
+        default=None,
         help="Optional comma-separated listen ports (e.g. '4000,8000,11434'); overrides --port.",
     )
     parser.add_argument(
@@ -1602,9 +1602,56 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    if args.ports is not None:
+        raw_items = [p.strip() for p in args.ports.split(",")]
+        if not args.ports.strip() or any(not item for item in raw_items):
+            print(
+                f"ERROR: Invalid --ports {args.ports!r}; expected comma-separated integers in 1..65535.",
+                file=sys.stderr,
+            )
+            return 1
+        port_list: list[int] = []
+        for item in raw_items:
+            if not re.fullmatch(r"-?[0-9]+", item):
+                print(
+                    f"ERROR: Invalid port {item!r} in --ports {args.ports!r}; expected integers in 1..65535.",
+                    file=sys.stderr,
+                )
+                return 1
+            p = int(item, 10)
+            if not (1 <= p <= 65535):
+                print(
+                    f"ERROR: Port {p} in --ports {args.ports!r} out of range (must be 1..65535).",
+                    file=sys.stderr,
+                )
+                return 1
+            if p not in port_list:
+                port_list.append(p)
+    else:
+        if not (1 <= args.port <= 65535):
+            print(f"ERROR: Invalid --port {args.port}; port must be between 1 and 65535.", file=sys.stderr)
+            return 1
+        port_list = [args.port]
+
     if args.healthcheck:
         env_p = os.environ.get("AGENTPOT_HEALTH_PORT", "").strip()
-        check_ports = (int(env_p),) if env_p.isdigit() else (3000, 11434, 8000, 4000)
+        if env_p:
+            if not re.fullmatch(r"-?[0-9]+", env_p):
+                print(
+                    f"ERROR: Invalid AGENTPOT_HEALTH_PORT={env_p!r}; expected an integer in 1..65535.",
+                    file=sys.stderr,
+                )
+                return 1
+            hp = int(env_p, 10)
+            if not (1 <= hp <= 65535):
+                print(
+                    f"ERROR: AGENTPOT_HEALTH_PORT={hp} out of range (must be 1..65535).",
+                    file=sys.stderr,
+                )
+                return 1
+            check_ports: tuple[int, ...] = (hp,)
+        else:
+            check_ports = tuple(dict.fromkeys((*port_list, 3000, 11434, 8000, 4000)))
         for p in check_ports:
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{p}/api/health", timeout=2) as r:
@@ -1613,11 +1660,6 @@ def main() -> int:
             except OSError:
                 continue
         return 1
-
-    if args.ports.strip():
-        port_list = [int(p.strip()) for p in args.ports.split(",") if p.strip()]
-    else:
-        port_list = [args.port]
 
     canary = CanaryTracker()
     sessions = SessionTracker()
