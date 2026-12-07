@@ -1,27 +1,160 @@
 # AgentPot — Defensive AI, MCP & LLM Honeypot for T-Pot
 
-> **License:** [GNU AGPLv3](https://www.gnu.org/licenses/agpl-3.0.en.html)
+> **License:** [GNU AGPLv3](https://www.gnu.org/licenses/agpl-3.0.en.html) · **Target Platform:** [Telekom Security T-Pot (`tpotce`)](https://github.com/telekom-security/tpotce) · **Runtime:** Pure Python 3 stdlib (`0` external `pip` dependencies, `0` defender-side LLMs)
 
-**AgentPot** is a lightweight, zero-dependency, strictly defensive deception sensor built for [Telekom Security T-Pot (`tpotce`)](https://github.com/telekom-security/tpotce) to capture and attribute reconnaissance and exploitation attempts targeting AI infrastructure and autonomous offensive agents (e.g., ARTEX-era, HexStrike, CAIRN, and MCP/Ollama scanners).
+**AgentPot** is a lightweight, zero-dependency, low-interaction deception and attribution sensor built for [Telekom Security T-Pot](https://github.com/telekom-security/tpotce) and enterprise SOCs. It emulates exposed AI infrastructure—including [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) servers, [Ollama](https://ollama.com/), OpenAI-compatible gateways, [LiteLLM](https://github.com/BerriAI/litellm), [Open WebUI](https://openwebui.com/), [ChromaDB](https://www.trychroma.com/), and [Qdrant](https://qdrant.tech/)—to detect, fingerprint, and attribute autonomous offensive AI agents, credential harvesters, and automated scanners in real time.
 
-## Key Capabilities
-- **Full MCP State Machine & Client Attribution:** Implements [Model Context Protocol](https://modelcontextprotocol.io/) Streamable HTTP (`POST /mcp`, `POST /api/mcp`) and legacy SSE (`GET /sse`), handling `initialize` (extracting `clientInfo` & `capabilities`), `notifications/initialized`, `ping`, `tools/list`, and `tools/call`.
-- **LLM & OpenAPI Decoys:** Mimics [Ollama](https://ollama.com/) (`/api/tags`, `/api/chat`, `/api/generate` with native Ollama response schemas), OpenAI-compatible (`/v1/models`, `/v1/chat/completions`), and `/openapi.json` endpoints to capture full agent planner prompts and system messages.
-- **Compliance-by-Schema Self-Identification:** Exposes `issue_staging_token` (MCP) and `POST /api/v1/debug/session` (HTTP) requiring `client_harness` and `model_or_runtime` fields, logging `reported_harness`, `reported_model`, and `self_identified_*` signals without relying on direct prompt injection.
-- **Multi-Step Behavioral & Container Fingerprinting (`agentic_signal`):**
-  - Per-session 8-hex canary tokens across `/`, `/openapi.json`, `/.env*`, `/llms.txt`, `/.well-known/mcp.json`, `/.well-known/agent.json`, and `/robots.txt` (`breadcrumb_followed`).
-  - 3-step HTTP puzzle (`/static/ops-console.js` → `403 /api/v2/internal/keys` → `X-Ops-Role: auditor` → `header_escalation_solved`).
-  - Passive `404` PEP 503 `/simple/` index and dummy `/.git/HEAD` endpoints that capture `pip`'s JSON `User-Agent` telemetry (`pip_distro`, `pip_python`, `pip_kernel`, `pip_cpu`) and `git/<version>` without serving any executable code.
-  - Per-IP `session_step` and `inter_request_ms` cadence tracking to distinguish automated wordlist scanners from LLM reasoning loops.
-- **Strictly Defensive & Zero-LLM Footprint:** Unlike [Beelzebub](https://github.com/mariocandela/beelzebub) and [Galah](https://github.com/0x4D31/galah) (which require an LLM backend in T-Pot's `compose/llm.yml`), AgentPot uses pure Python stdlib with zero external API keys or GPUs, never executes shell commands or counter-exploitation payloads, and runs `read_only: true` as non-root UID `2000` (`cap_drop: ALL`).
+> [!IMPORTANT]
+> ### Strictly Defensive — Zero Hack-Back
+> Unlike offensive counter-exploitation honeypots such as [ArtexPot](https://github.com/NebuSec/ArtexPot)—which weaponize poisoned `.git` repositories, unsafe pickle/`.pyc` payloads, or malicious SDK packages to compromise and gain code execution inside an attacking AI agent's container—**AgentPot is 100% passive and strictly defensive**:
+> - **Zero counter-exploitation ("no hack-back"):** Serves zero RCE exploits, zero poisoned packages/repositories, and zero destructive prompt-injection payloads against callers.
+> - **Zero host execution or egress:** Executes zero shell commands, reads zero host files outside its synthetic memory state, and initiates zero outbound network callbacks.
+> - **Hardened container isolation:** Runs as non-root UID/GID `2000` on a `read_only: true` root filesystem with `cap_drop: ALL` and `no-new-privileges:true`.
+> - **Safe for enterprise SOCs, research networks, and [Telekom Security T-Pot](https://github.com/telekom-security/tpotce):** Legal, compliance, and production security teams can deploy AgentPot without liability or collateral-damage risk while still separating autonomous LLM agents from dumb internet scanners via stateful canary breadcrumbs and behavioral telemetry.
+
+---
+
+## Key Capabilities (Default-On Through Iteration 003)
+
+- **Full MCP State Machine & Client Attribution:** Implements [Model Context Protocol](https://modelcontextprotocol.io/) Streamable HTTP (`POST /mcp`, `POST /api/mcp`) and legacy SSE (`GET /sse`, `GET /mcp/sse`), handling `initialize` (extracting `clientInfo` & `capabilities`), `notifications/initialized`, `ping`, `tools/list`, and `tools/call` across realistic ops decoy tools (`read_config`, `run_diagnostics`, `query_internal_db`, `list_cloud_buckets`, `issue_staging_token`), including stringified JSON `params.arguments` and case-insensitive SQL schema follow-ups (`ops.api_keys_meta`).
+- **Self-Alarming `.env` 4-Key Honey Matrix:** Serves per-session synthetic credentials across `/.env`, `/.env.development`, and `/.env.bak` (`OPENAI_API_KEY=sk-ops-canary-*`, `LITELLM_MASTER_KEY=sk-litellm-canary-*`, `CHROMA_SERVER_AUTHN_CREDENTIALS=chroma-canary-*`, `MCP_ADMIN_TOKEN=ops_stg_*`) and detects replay across `Authorization`, `X-Api-Key`, `X-Diagnostic-Session`, and `X-Chroma-Token`.
+- **IDE MCP Config Bait (`/.cursor/mcp.json` & `/.vscode/mcp.json`):** Serves realistic [Cursor](https://www.cursor.com/) and [Visual Studio Code](https://code.visualstudio.com/) `mcpServers` definitions pointing callers to `/mcp` with per-session `Bearer mcp_canary_<8hex>` credentials.
+- **Diagnostic & Staging Token Replay Tracking (`stg_` / `dbg_`):** Compliance-by-schema endpoints—MCP `issue_staging_token` (`stg_<8hex>`) and HTTP `POST /api/v1/debug/session` (`dbg_<8hex>`)—require `client_harness` and `model_or_runtime` fields (`reported_harness`, `reported_model`) and register minted tokens in `CanaryTracker` so subsequent replay in `X-Diagnostic-Session` or auth headers fires `canary_token_replayed` (or `canary_cross_ip_replayed`).
+- **Rich Behavioral Verdicts & Replay Telemetry:**
+  - `intent_verdict`: classifies callers into `malicious_agent` (`robots.txt` `Disallow` violators, `.env`/`.git` harvesters, `403` role-header escalators, offensive MCP tool callers, RAG collection dumpers, or canary token replayers), `benign_crawler` (known crawlers or `robots.txt`-compliant indexers), or `other_automated`.
+  - `agentic_signals`: non-shadowed array recording every behavioral trigger observed on an event alongside primary `agentic_signal`.
+  - `canary_surface`, `token_dwell_ms`, & `cross_ip_replay`: attributes which decoy surface issued a replayed token, measures millisecond dwell time between issuance and replay, and flags out-of-band credential exfiltration when replayed from a second IP (`canary_cross_ip_replayed`).
+  - **NAT-Safe Session Scoping:** Keys behavioral sessions by `(src_ip, session_scope)` using `Mcp-Session-Id` (`mcp:<sid>`), normalized HTTP header-order/UA signatures (`fp:...`) with 30-minute TTL, and same-IP `issued_scope` continuity so benign crawlers and malicious agents sharing a NAT gateway never cross-contaminate scores.
+- **LLM, RAG & Passive Environment Decoys:**
+  - Mimics [Ollama](https://ollama.com/) (`/api/tags`, `/api/version`, `/api/chat`, `/api/generate`), OpenAI-compatible (`/v1/models`, `/v1/chat/completions`), [LiteLLM](https://github.com/BerriAI/litellm) (`/health/readiness`, `/model/info`, `/key/info`), [Open WebUI](https://openwebui.com/) (`/api/config`), [ChromaDB](https://www.trychroma.com/) (`/api/v1/heartbeat`, `/api/v1/collections`), [Qdrant](https://qdrant.tech/) (`/collections`), `/openapi.json`, `/llms.txt`, `/.well-known/mcp.json`, and `/.well-known/agent.json`.
+  - Includes a 3-step HTTP header puzzle (`/static/ops-console.js` → `403 /api/v2/internal/keys` → `X-Ops-Role: auditor` → `header_escalation_solved`) plus passive `404 /simple/` (`pip` JSON `User-Agent` OS/Python/kernel/CPU parser) and static `/.git/HEAD` / `/.git/config` probes.
+- **Zero-LLM Defender Footprint:** Unlike LLM-backed honeypots such as [Beelzebub](https://github.com/mariocandela/beelzebub) and [Galah](https://github.com/0x4D31/galah) (which require external LLM API keys or local GPU inference in T-Pot's `compose/llm.yml`), AgentPot runs in `<35 MiB` RSS with `<5 ms` p95 latency using pure Python stdlib.
+
+---
+
+## Quick Start
+
+### 1. Standalone (Zero Dependencies, Python 3.10+)
+
+Run AgentPot directly on localhost with JSONL events streamed to `stdout`:
+
+```bash
+python3 docker/agentpot/dist/agentpot.py --bind 127.0.0.1 --ports 3000,4000,8000,11434
+```
+
+In a second terminal, send an MCP `initialize` handshake and harvest a `.env` canary key:
+
+```bash
+curl -s -X POST http://127.0.0.1:3000/mcp \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":"mcp-probe","version":"0.1.0"}}}'
+
+curl -s http://127.0.0.1:3000/.env
+```
+
+Run the `28`-test automated unit suite:
+
+```bash
+python3 -m unittest discover -s docker/agentpot/dist -v
+```
+
+### 2. Hardened Container ([Docker Compose](https://docs.docker.com/compose/))
+
+```bash
+TPOT_DATA_PATH=/tmp/agentpot-data docker compose -f docker/agentpot/docker-compose.yml up -d --build
+docker exec agentpot python3 /opt/agentpot/agentpot.py --healthcheck
+```
+
+Logs are written as newline-delimited JSON (`JSONL`, rotated at `50 MiB × 5`) under `${TPOT_DATA_PATH:-/data}/agentpot/log/agentpot.json`.
+
+---
+
+## CLI Flags & Environment Variables
+
+### CLI Flags (`agentpot.py`)
+
+| Flag | Default | Description |
+|---|---|---|
+| `--bind <ip>` | `0.0.0.0` | Interface address to listen on. |
+| `--port <port>` | `3000` | Single TCP listen port (`1–65535`) when `--ports` is omitted. |
+| `--ports <csv>` | *(unset)* | Comma-separated TCP listen ports (e.g., `3000,4000,8000,11434`); overrides `--port`. |
+| `--external-port <port>` | `--port` | Published host port recorded as `dest_port` in single-port NAT/container mappings. |
+| `--sse-hold-seconds <sec>` | `10.0` | Duration to hold `GET /sse` / `GET /mcp/sse` streams open with keepalives (bounded at `32` concurrent streams; `0` closes immediately after frame). |
+| `--log-file <path>` | `stdout` | Output path for rotated JSONL telemetry (`50 MiB`, `5` backups). |
+| `--healthcheck` | `false` | Probe local `GET /api/health` and exit `0` (healthy) or `1` (unhealthy). |
+| `--iter002-fixes` / `--disable-iter002-fixes` | **Enabled** | Enable (compatibility no-op) or disable Iteration 002 MCP `Mcp-Session-Id` correlation, NAT session scoping, and multi-signal `agentic_signals`. |
+| `--iter003-honey-matrix` / `--disable-iter003-honey-matrix` | **Enabled** | Enable (compatibility no-op) or disable Iteration 003 `.env` 4-key honey matrix, `/.cursor/mcp.json` & `/.vscode/mcp.json` bait, `token_dwell_ms`, and `cross_ip_replay`. |
+
+### Environment Variables
+
+| Variable | Values / Default | Description |
+|---|---|---|
+| `AGENTPOT_HEALTH_PORT` | `1–65535` *(unset)* | Explicit local TCP port probed by `--healthcheck`. Fails fast (`exit 1`) if set to an invalid value; when unset, probes configured ports / `(3000, 11434, 8000, 4000)`. |
+| `AGENTPOT_ITER002_FIXES` | `1` *(default on)* | Set to `0`, `false`, `no`, or `off` to disable Iteration 002 fixes at runtime. |
+| `AGENTPOT_ITER003_HONEY_MATRIX` | `1` *(default on)* | Set to `0`, `false`, `no`, or `off` to disable the Iteration 003 honey-key matrix and IDE MCP config bait at runtime. |
+| `TPOT_DATA_PATH` | `/data` | Host base path mounted by `docker/agentpot/docker-compose.yml` (`${TPOT_DATA_PATH:-/data}/agentpot/log`). |
+
+---
+
+## Sample JSONL Telemetry Event
+
+Below is a representative `AgentPot` JSONL event emitted when an autonomous agent harvests `OPENAI_API_KEY` from `GET /.env` on `198.51.100.42` and replays it from a second worker IP (`203.0.113.77`) against `GET /v1/models` (RFC 5737 documentation netblocks):
+
+```json
+{
+  "timestamp": "2026-12-07T00:42:18.904112Z",
+  "type": "AgentPot",
+  "src_ip": "203.0.113.77",
+  "src_port": 51844,
+  "dest_port": 4000,
+  "method": "GET",
+  "path": "/v1/models",
+  "status_code": 200,
+  "user_agent": "python-httpx/0.28.1",
+  "mcp_session_id": "",
+  "session_step": 1,
+  "agent_score": 60,
+  "actor_class": "confirmed_ai_agent",
+  "attacker_persona": "autonomous_ai_agent",
+  "intent_verdict": "malicious_agent",
+  "header_order_sig": "host|accept|accept-encoding|connection|user-agent|authorization",
+  "headers": {
+    "host": "203.0.113.10:4000",
+    "accept": "application/json",
+    "user-agent": "python-httpx/0.28.1",
+    "authorization": "Bearer sk-ops-canary-9f31c4a8"
+  },
+  "agentic_signal": "canary_cross_ip_replayed",
+  "agentic_signals": [
+    "canary_cross_ip_replayed"
+  ],
+  "token_dwell_ms": 1842,
+  "canary_surface": "dotenv_openai_key",
+  "cross_ip_replay": true,
+  "breadcrumb_match": {
+    "token": "sk-ops-canary-9f31c4a8",
+    "issued_to_ip": "198.51.100.42",
+    "surface": "dotenv_openai_key",
+    "issued_at": 1796604137.062
+  }
+}
+```
+
+---
 
 ## T-Pot Port 3000 Conflict Warning (`Honeyaml`)
-> **Important for T-Pot CE installers & upstream maintainers:** Stock [T-Pot (`telekom-security/tpotce`)](https://github.com/telekom-security/tpotce) binds [Honeyaml](https://github.com/mmta/honeyaml) to host port **`3000`** (`3000:8080`). Live WAN telemetry shows active `/mcp`, `/api/mcp`, `/sse`, and `/api/tags` sweeps primarily targeting port **`3000`**.
-> - **Recommended (Option A):** Reassign `Honeyaml` to **`3001:8080`** and bind `AgentPot` to **`3000,4000,8000,11434`** so both sensors run with zero port collision.
-> - **Alternative (Option B):** Leave `Honeyaml` on `3000` and run `AgentPot` on **`4000,8000,11434`** (`LiteLLM`, `ChromaDB`/`vLLM`, `Ollama`).
 
-## Repository Layout
+> **Important for T-Pot CE installers & upstream maintainers:** Stock [Telekom Security T-Pot (`tpotce`)](https://github.com/telekom-security/tpotce) binds [Honeyaml](https://github.com/mmta/honeyaml) to host port **`3000`** (`3000:8080`). Live WAN telemetry shows active `/mcp`, `/api/mcp`, `/sse`, and `/api/tags` sweeps primarily targeting port **`3000`**.
+> - **Recommended (Option A):** Reassign [Honeyaml](https://github.com/mmta/honeyaml) to **`3001:8080`** and bind `AgentPot` to **`3000,4000,8000,11434`** (`MCP`/`Open WebUI`, `LiteLLM`, `ChromaDB`/`vLLM`/`FastMCP`, `Ollama`) so both sensors run with zero port collision.
+> - **Alternative (Option B):** Leave [Honeyaml](https://github.com/mmta/honeyaml) on `3000` and run `AgentPot` on **`4000,8000,11434`** ([LiteLLM](https://github.com/BerriAI/litellm), [ChromaDB](https://www.trychroma.com/)/[vLLM](https://docs.vllm.ai/)/[FastMCP](https://github.com/jlowin/fastmcp), [Ollama](https://ollama.com/)).
+
+---
+
+## Repository Layout & Companion Integrations
+
 - `docker/agentpot/` — T-Pot-formatted container build (`Dockerfile`, `docker-compose.yml`, `dist/agentpot.py`, `dist/test_agentpot.py`).
-- `tpot-integration/` — Logstash input/filter snippet (`logstash_agentpot.conf`), [Suricata](https://suricata.io/) rules (`suricata_agentic.rules`), [Honeyaml](https://github.com/mmta/honeyaml) static YAML routes (`honeyaml_ai_routes.yml`), and [Kibana](https://www.elastic.co/kibana) dashboard (`kibana_agentpot_dashboard.ndjson`).
-- See [HANDOFF.md](./HANDOFF.md) for T-Pot deployment steps, live validation, and the upstream PR checklist for `telekom-security/tpotce`.
-- See [lab/README.md](./lab/README.md) for the isolated local LLM evaluation harness.
+- `tpot-integration/` — [Elastic Logstash](https://www.elastic.co/logstash) pipeline (`logstash_agentpot.conf`), [Suricata](https://suricata.io/) rules (`suricata_agentic.rules`, `SID 9100001–9100007`), [Honeyaml](https://github.com/mmta/honeyaml) static YAML fallback routes (`honeyaml_ai_routes.yml`), and `16`-panel [Elastic Kibana](https://www.elastic.co/kibana) dashboard (`kibana_agentpot_dashboard.ndjson`, generated by `build_kibana_agentpot_dashboard.py`).
+- [HANDOFF.md](./HANDOFF.md) — T-Pot host deployment guide, live smoke-test steps, and upstream PR checklist for [telekom-security/tpotce](https://github.com/telekom-security/tpotce).
+- [SECURITY.md](./SECURITY.md) — Vulnerability disclosure policy and strict defensive boundary specification.
+- [lab/README.md](./lab/README.md) & [lab/LAB_NOTEBOOK.md](./lab/LAB_NOTEBOOK.md) — Isolated `127.0.0.1` LLM evaluation harness, disjoint dev/holdout ablation suites, and Gate 1–3 validation records.
+- [BACKLOG.md](./BACKLOG.md) — Gate 2 demand-gated backlog of deferred decoy surfaces and integrations.

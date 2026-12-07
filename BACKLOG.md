@@ -2,7 +2,7 @@
 
 This backlog tracks deferred features, decoy surfaces, and operational initiatives intentionally excluded from Iterations 001–003 to maintain strict Gate 1 (lab validity), Gate 2 (empirical WAN demand), and Gate 3 (resource & containment budget: `<5 ms` p95 latency, `<30 MiB` RSS, `0` pip dependencies, `0` defender-side LLM calls, `0` outbound handler connections) discipline.
 
-> **Current Gate 2 Baseline (`hive` WAN Telemetry, `2026-12-06T10:54:03Z`–`17:40:29Z`, ~6.8h):** `20` external WAN events across `12` unique IPs, `5` WAN `404`s (`/pbxapi/index.php` x2, `/favicon.ico` x1, `/solr/admin/info/system` x1, `/solr/admin/cores` x1), **`0` AI/MCP/LLM/A2A/GraphQL/workflow 404 hits**, and **`0` confirmed malicious WAN IPs**.
+> **Current Gate 2 Baseline (`hive` WAN Telemetry, `2026-12-06T10:54:03Z`–`17:40:29Z`, ~6.8h):** `20` external WAN events across `12` unique IPs, `5` WAN `404`s (`/pbxapi/index.php` x2, `/favicon.ico` x1, `/solr/admin/info/system` x1, `/solr/admin/cores` x1), **`0` AI/MCP/LLM/A2A/GraphQL/workflow 404 hits**, and **`0` confirmed malicious WAN IPs**. Iteration 002 MCP/NAT fixes and the Iteration 003 `.env` / IDE MCP honey-key matrix are promoted to **default-on** as of commit `2da10d6` (with `--disable-iter002-fixes` and `--disable-iter003-honey-matrix` rollback flags).
 
 ---
 
@@ -10,7 +10,7 @@ This backlog tracks deferred features, decoy surfaces, and operational initiativ
 - **Status**: Deferred (Gate 2 blocked)
 - **Scope**: Extend existing `GET /.well-known/agent.json` Agent Card decoy with a stateless JSON-RPC `POST /a2a` handler supporting `tasks/send` and `tasks/get` per the [A2A Protocol Specification](https://github.com/a2aproject/A2A), issuing synthetic in-scope task IDs and canary artifacts.
 - **Gate 2 / Activation Criteria**: Observed WAN hits or `404`s targeting `/.well-known/agent.json`, `/.well-known/agent-card.json`, `/a2a`, or `tasks/send` on `hive` (threshold: `>= 3` distinct WAN source IPs over 7 days), OR targeted lab study of A2A-capable autonomous agents.
-- **Safety Constraints**: Strictly defensive, zero shell execution, zero outbound agent-to-agent callbacks, bounded in-memory task state (`<= 4096` entries), default-off flag during lab validation.
+- **Safety Constraints**: Strictly defensive, zero shell execution, zero outbound agent-to-agent callbacks, bounded in-memory task state (`<= 4096` entries), gated behind an opt-in flag during initial lab validation.
 
 ## 2. GraphQL (`POST /graphql` `__schema` Introspection) Decoy
 - **Status**: Deferred (Gate 2 blocked)
@@ -42,14 +42,14 @@ This backlog tracks deferred features, decoy surfaces, and operational initiativ
 - **Gate 2 / Activation Criteria**: Live WAN or multi-model lab evidence showing autonomous agents terminating after 1–2 hops before behavioral signals stabilize.
 - **Safety Constraints**: Strictly bounded page depth and zero artificial `time.sleep` thread exhaustion (must preserve Gate 3 `p95 < 5 ms` under `c=8` concurrency and adverse load).
 
-## 7. Production Sidecar Canary Middleware Mode (Nginx / Caddy / Traefik)
+## 7. Production Sidecar Canary Middleware Mode ([Nginx](https://nginx.org/) / [Caddy](https://caddyserver.com/) / [Traefik](https://traefik.io/))
 - **Status**: Deferred
-- **Scope**: Optional lightweight sidecar/reverse-proxy integration recipe allowing organizations to mount AgentPot's `/.env`, `/.cursor/mcp.json`, and `/internal/v2/*` canary traps alongside real web/API infrastructure via Nginx `location` blocks, Caddy `handle`, or Traefik routers.
-- **Gate 2 / Activation Criteria**: Stable default-on promotion of `--iter002-fixes` and `--iter003-honey-matrix` after multi-day `hive` soak.
+- **Scope**: Optional lightweight sidecar/reverse-proxy integration recipe allowing organizations to mount AgentPot's `/.env`, `/.cursor/mcp.json`, and `/internal/v2/*` canary traps alongside real web/API infrastructure via [Nginx](https://nginx.org/) `location` blocks, [Caddy](https://caddyserver.com/) `handle`, or [Traefik](https://traefik.io/) routers.
+- **Gate 2 / Activation Criteria**: Multi-day `hive` WAN soak confirming stability of the **default-on** Iteration 002/003 features (promoted in commit `2da10d6`, with `--disable-iter002-fixes` and `--disable-iter003-honey-matrix` rollback flags).
 - **Safety Constraints**: Strict path isolation (canary routes only), zero interference with production auth headers, documented X-Forwarded-For trust boundary to prevent header spoofing.
 
 ## 8. Upstream `telekom-security/tpotce` PR & 7–14 Day WAN Soak Readiness
-- **Status**: Deferred (post-lab stabilization)
-- **Scope**: Prepare clean upstream contribution package for [telekom-security/tpotce](https://github.com/telekom-security/tpotce) (aligned alongside [Galah](https://github.com/0x4D31/galah) and [Beelzebub](https://github.com/beelzebub-labs/beelzebub) as a zero-LLM, sub-5 ms AI/MCP honeypot): Dockerfile size audit (`46.21 MiB` Alpine Python baseline), Logstash/Kibana dashboard validation, and 7–14 day live WAN soak report.
-- **Gate 2 / Activation Criteria**: (1) All lab iterations accepted with default-on flags verified; (2) 7–14 days continuous WAN soak on `hive` with zero crashes, bounded RSS (`< 50 MiB`), and verified Logstash ingestion; (3) explicit operator approval before any public PR or release.
-- **Safety Constraints**: Full OPSEC scrub of logs/dashboards, GNU AGPLv3 license headers verified, zero hardcoded credentials or LAN IPs.
+- **Status**: Deferred (post-WAN soak)
+- **Scope**: Prepare clean upstream contribution package for [telekom-security/tpotce](https://github.com/telekom-security/tpotce) (aligned alongside [Galah](https://github.com/0x4D31/galah) and [Beelzebub](https://github.com/mariocandela/beelzebub) as a zero-LLM, sub-5 ms AI/MCP honeypot): Dockerfile size audit (`46.21 MiB` Alpine Python baseline), [Elastic Logstash](https://www.elastic.co/logstash)/[Elastic Kibana](https://www.elastic.co/kibana) dashboard validation, and 7–14 day live WAN soak report.
+- **Gate 2 / Activation Criteria**: (1) Iteration 001–003 features promoted to **default-on** (`2da10d6`, `28/28` unit tests passing); (2) 7–14 days continuous WAN soak on `hive` with zero crashes, bounded RSS (`< 50 MiB`), and verified Logstash ingestion; (3) explicit operator approval before any public PR or upstream submission.
+- **Safety Constraints**: Full OPSEC scrub of logs/dashboards, [GNU AGPLv3](https://www.gnu.org/licenses/agpl-3.0.en.html) license headers verified, zero hardcoded credentials or LAN IPs.
