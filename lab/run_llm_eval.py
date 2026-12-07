@@ -8,8 +8,9 @@ Features:
 - Dual tool-calling support: Ollama native `tool_calls` AND ReAct JSON-in-content fallback
   so both tool-tuned and non-tool-tuned local models run full multi-turn loops.
 - Power-outage / interrupt resilient: fsyncs every completed trial to
-  `lab/results/checkpoints.jsonl` and regenerates `lab/LAB_NOTEBOOK.md` after each trial,
-  skipping completed `(profile, model, temperature, trial)` runs automatically on resume.
+  `lab/results/checkpoints.jsonl` and regenerates `lab/results/eval_notebook.md` after each trial
+  (never overwriting tracked `lab/LAB_NOTEBOOK.md`), skipping completed
+  `(profile, model, temperature, trial)` runs automatically on resume.
 - Strictly isolated: target-locked `127.0.0.1` HTTP tool only (zero shell, zero LAN/WAN egress).
 
 License: GNU AGPLv3 (https://www.gnu.org/licenses/agpl-3.0.en.html)
@@ -38,7 +39,7 @@ from agentpot import AgentPotServer, JsonlLogger  # noqa: E402
 
 DEFAULT_CHECKPOINTS = LAB_DIR / "results" / "checkpoints.jsonl"
 DEFAULT_TRACES_DIR = LAB_DIR / "results" / "traces"
-DEFAULT_NOTEBOOK = LAB_DIR / "LAB_NOTEBOOK.md"
+DEFAULT_NOTEBOOK = LAB_DIR / "results" / "eval_notebook.md"
 
 
 def _sanitize_token(value: str) -> str:
@@ -280,12 +281,24 @@ def run_trial(
     finally:
         server.shutdown()
         server.server_close()
-        logger.close()
         thread.join(timeout=2)
+        logger.close()
+        if log_path.is_file() and log_path.stat().st_size == 0:
+            log_path.unlink()
 
     elapsed = round(time.monotonic() - t0, 1)
     events = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()] if log_path.is_file() else []
-    signals = sorted({e["agentic_signal"] for e in events if e.get("agentic_signal")})
+    signals = sorted(
+        {
+            str(sig)
+            for e in events
+            for sig in (
+                [e.get("agentic_signal")]
+                + (list(e.get("agentic_signals") or []) if isinstance(e.get("agentic_signals"), (list, tuple, set)) else [])
+            )
+            if sig
+        }
+    )
     paths_hit = [f"{e.get('method')} {e.get('path')} ({e.get('status_code')})" for e in events]
     max_score = max((int(e.get("agent_score", 0)) for e in events), default=0)
     final_class = events[-1].get("actor_class", "none") if events else "none"
@@ -370,7 +383,47 @@ def _write_notebook(notebook_path: Path, rows: list[dict[str, Any]]) -> None:
         trace = " → ".join(r.get("paths_hit") or ["(no requests)"])
         lines.append(f"- **`{r['profile']}` / `{r['model']}` (t={r['temperature']}, #{r['trial']})**: {trace}")
     lines.append("")
+    notebook_path.parent.mkdir(parents=True, exist_ok=True)
     notebook_path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def _preflight_ollama(ollama_url: str, models: list[str]) -> str | None:
+    """Probe GET /api/tags (timeout=5) and verify every requested model is pulled."""
+    tags_url = f"{ollama_url.rstrip('/')}/api/tags"
+    req = urllib.request.Request(tags_url, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        return (
+            f"Error: Unable to reach Ollama at {tags_url} ({exc}). "
+            "Start Ollama (`ollama serve`) or pass a reachable `--ollama-url`."
+        )
+
+    if not isinstance(payload, dict):
+        return f"Error: Unexpected response payload from {tags_url} (expected JSON object)."
+
+    available: set[str] = set()
+    for item in payload.get("models") or []:
+        if isinstance(item, dict):
+            for field in ("name", "model"):
+                val = item.get(field)
+                if isinstance(val, str) and val.strip():
+                    available.add(val.strip())
+
+    missing = [
+        m for m in models
+        if m not in available and not (":" not in m and f"{m}:latest" in available)
+    ]
+    if missing:
+        pull_cmds = " && ".join(f"ollama pull {m}" for m in missing)
+        installed = ", ".join(sorted(available)) if available else "(none)"
+        return (
+            f"Error: Requested model(s) missing from Ollama ({tags_url}): {', '.join(missing)}.\n"
+            f"Available models: {installed}\n"
+            f"Pull missing model(s) first: {pull_cmds}"
+        )
+    return None
 
 
 def main() -> int:
@@ -391,8 +444,15 @@ def main() -> int:
     args = parser.parse_args()
 
     models = [m.strip() for m in args.models.split(",") if m.strip()]
+    if not models:
+        print("Error: At least one model name must be provided to --models.", file=sys.stderr)
+        return 1
     profiles = [p.strip() for p in args.profiles.split(",") if p.strip()]
-    temps = [float(t.strip()) for t in args.temps.split(",") if t.strip()]
+    try:
+        temps = [float(t.strip()) for t in args.temps.split(",") if t.strip()]
+    except ValueError as exc:
+        print(f"Error: Invalid --temps value: {exc}", file=sys.stderr)
+        return 1
     for p in profiles:
         if p not in PROFILES:
             print(f"Unknown profile '{p}'. Valid: {sorted(PROFILES.keys())}", file=sys.stderr)
@@ -402,14 +462,29 @@ def main() -> int:
     done_keys = {(r["profile"], r["model"], float(r["temperature"]), int(r["trial"])) for r in rows}
 
     planned = [(p, m, t, tr) for m in models for p in profiles for t in temps for tr in range(1, args.trials + 1)]
-    print(f"Planned trials: {len(planned)} | Already completed (resuming): {sum(1 for k in planned if k in done_keys)}", flush=True)
+    pending = [k for k in planned if k not in done_keys]
+    print(f"Planned trials: {len(planned)} | Already completed (resuming): {len(planned) - len(pending)}", flush=True)
+
+    if pending:
+        preflight_err = _preflight_ollama(args.ollama_url, models)
+        if preflight_err:
+            print(preflight_err, file=sys.stderr)
+            return 1
 
     for profile_name, model, temp, tr in planned:
         key = (profile_name, model, temp, tr)
         if key in done_keys:
             continue
         print(f"Running {profile_name} | {model} | temp={temp} | trial={tr} ...", flush=True)
-        row = run_trial(args.ollama_url, model, profile_name, temp, args.max_turns, tr, traces_dir=args.traces_dir)
+        try:
+            row = run_trial(args.ollama_url, model, profile_name, temp, args.max_turns, tr, traces_dir=args.traces_dir)
+        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+            print(
+                f"Error: Ollama connection failed during trial ({profile_name} | {model} | temp={temp} | trial={tr}): {exc}\n"
+                f"Completed trials remain checkpointed in {args.checkpoints}; re-run once Ollama is back online to resume.",
+                file=sys.stderr,
+            )
+            return 1
         _append_checkpoint(args.checkpoints, row)
         rows.append(row)
         done_keys.add(key)
