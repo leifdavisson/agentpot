@@ -1,0 +1,121 @@
+# License: GNU AGPLv3 (https://www.gnu.org/licenses/agpl-3.0.en.html)
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  unit-tests:
+    name: Test & Lint (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.12', '3.13']
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Bytecode compile all Python sources
+        run: python3 -m py_compile docker/agentpot/dist/*.py tpot-integration/*.py lab/*.py lab/iter*/*.py
+
+      - name: Run unit test suite
+        run: python3 -m unittest discover -s docker/agentpot/dist -v
+
+      - name: Verify clean-CWD module import
+        run: cd /tmp && PYTHONPATH="$GITHUB_WORKSPACE/docker/agentpot/dist" python3 -c "import agentpot; print('import ok')"
+
+      - name: Verify Kibana NDJSON dashboard has zero drift
+        run: |
+          python3 tpot-integration/build_kibana_agentpot_dashboard.py
+          git diff --exit-code tpot-integration/kibana_agentpot_dashboard.ndjson
+
+  docker-build:
+    name: Hardened Container Smoke Test & Security Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build AgentPot image
+        uses: docker/build-push-action@v6
+        with:
+          context: docker/agentpot
+          load: true
+          tags: agentpot:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Hardened container smoke test (UID 2000, healthcheck, MCP initialize)
+        run: |
+          docker run -d \
+            --name agentpot-ci \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            -p 127.0.0.1:3000:3000 \
+            agentpot:ci --bind 0.0.0.0 --ports 3000
+
+          uid="$(docker exec agentpot-ci id -u)"
+          if [ "$uid" != "2000" ]; then
+            echo "Expected container UID 2000, got: $uid" >&2
+            exit 1
+          fi
+
+          healthy=0
+          for _ in $(seq 1 20); do
+            if docker exec agentpot-ci python3 /opt/agentpot/agentpot.py --healthcheck; then
+              healthy=1
+              break
+            fi
+            sleep 0.5
+          done
+          if [ "$healthy" -ne 1 ]; then
+            docker logs agentpot-ci
+            exit 1
+          fi
+
+          http_code="$(curl -sS -o /tmp/mcp_init.json -w '%{http_code}' \
+            -X POST http://127.0.0.1:3000/mcp \
+            -H 'Content-Type: application/json' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci-smoke","version":"1.0"}}}')"
+          cat /tmp/mcp_init.json
+          if [ "$http_code" != "200" ]; then
+            echo "Expected HTTP 200 from POST /mcp initialize, got: $http_code" >&2
+            exit 1
+          fi
+          python3 -c 'import json; d = json.load(open("/tmp/mcp_init.json")); assert d.get("jsonrpc") == "2.0" and "protocolVersion" in d.get("result", {}), d'
+
+      - name: Clean up smoke-test container
+        if: always()
+        run: docker rm -f agentpot-ci || true
+
+      - name: Scan container image with Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: agentpot:ci
+          format: table
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
