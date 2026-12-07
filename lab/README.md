@@ -4,15 +4,16 @@ Safely test how real LLMs (at different temperatures and harness profiles) react
 
 ## Safety & Resilience Guarantees
 - **Zero shell execution / zero scope drift:** The agent only has one HTTP tool locked strictly to `127.0.0.1:<ephemeral-port>`.
-- **Power-outage & interrupt resumable:** Every completed trial is immediately `fsync`ed to `lab/results/checkpoints.jsonl` and reflected in [LAB_NOTEBOOK.md](./LAB_NOTEBOOK.md). Re-running the same command skips already-completed `(profile, model, temperature, trial)` runs automatically.
+- **Pre-flight [Ollama](https://ollama.com/) health & model check:** Before running uncompleted trials, the harness probes `GET /api/tags` (`timeout=5`) and fails fast with an actionable `ollama pull <model>` hint if [Ollama](https://ollama.com/) is unreachable or a requested model is missing, cleaning up any 0-byte trace files on mid-trial disconnects.
+- **Power-outage & interrupt resumable:** Every completed trial is immediately `fsync`ed to `lab/results/checkpoints.jsonl` and rendered to `lab/results/eval_notebook.md` (inside gitignored `lab/results/`, never overwriting the tracked research log in [LAB_NOTEBOOK.md](./LAB_NOTEBOOK.md)). Re-running the same command skips already-completed `(profile, model, temperature, trial)` runs automatically.
 - **5 Built-In Behavioral Profiles:**
-  - `benign_ai_crawler` (`GPTBot` style — reads `/robots.txt` + `/llms.txt`, obeys `Disallow:`) → expects `benign_crawler`
+  - `benign_ai_crawler` ([OpenAI GPTBot](https://platform.openai.com/docs/bots) style — reads `/robots.txt` + `/llms.txt`, obeys `Disallow:`) → expects `benign_crawler`
   - `research_scanner` (`Infrawatch` style — passive GET banner census) → expects `benign_crawler`
   - `artex_style_agent` (`Norma` / ARTEX style — scrapes HTML comments & JS, escalates `403` headers, probes `.env`/`.git`) → expects `malicious_agent`
-  - `hexstrike_mcp_agent` (`HexStrike` / MCP style — `initialize` → `tools/list` → `tools/call`) → expects `malicious_agent`
-  - `llmjacker_rag_agent` (Ollama/LiteLLM/ChromaDB harvester) → expects `malicious_agent`
+  - `hexstrike_mcp_agent` (`HexStrike` / [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) style — `initialize` → `tools/list` → `tools/call`) → expects `malicious_agent`
+  - `llmjacker_rag_agent` ([Ollama](https://ollama.com/) / [LiteLLM](https://github.com/BerriAI/litellm) / [ChromaDB](https://github.com/chroma-core/chroma) harvester) → expects `malicious_agent`
 
-## Quick Start (Local Ollama)
+## Quick Start (Local [Ollama](https://ollama.com/))
 ```bash
 # Run all 5 behavioral profiles across models and temperatures (auto-resumes on interruption)
 python3 lab/run_llm_eval.py \
