@@ -516,13 +516,13 @@ class JsonlLogger:
             self._handler = handler
 
     def emit(self, record: dict[str, Any]) -> None:
-        line = json.dumps(record, ensure_ascii=False)
         with self._lock:
             if self._handler is not None:
+                line = json.dumps(record, ensure_ascii=False)
                 rec = logging.LogRecord("agentpot", logging.INFO, "", 0, line, (), None)
                 self._handler.emit(rec)
             else:
-                print(line, flush=True)
+                print(json.dumps(record, ensure_ascii=True), flush=True)
 
     def close(self) -> None:
         with self._lock:
@@ -778,6 +778,43 @@ class AgentPotHandler(BaseHTTPRequestHandler):
         return
 
     def _read_body(self) -> bytes:
+        if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
+            chunks: list[bytes] = []
+            total = 0
+            try:
+                while True:
+                    line = self.rfile.readline(64)
+                    if not line or not line.endswith(b"\n"):
+                        break
+                    size_str = line.split(b";", 1)[0].strip()
+                    if not size_str or any(b not in b"0123456789abcdefABCDEF" for b in size_str):
+                        raise ValueError("Invalid hex chunk size")
+                    chunk_size = int(size_str, 16)
+                    if chunk_size == 0:
+                        for _ in range(32):
+                            trailer = self.rfile.readline(1024)
+                            if not trailer or trailer in (b"\r\n", b"\n"):
+                                break
+                        break
+                    remaining = MAX_BODY_BYTES - total
+                    if chunk_size > remaining:
+                        if remaining > 0:
+                            chunks.append(self.rfile.read(remaining))
+                        break
+                    data = self.rfile.read(chunk_size)
+                    if not data:
+                        break
+                    chunks.append(data)
+                    total += len(data)
+                    if len(data) < chunk_size:
+                        break
+                    crlf = self.rfile.readline(4)
+                    if crlf not in (b"\r\n", b"\n"):
+                        break
+            except (ValueError, OSError):
+                pass
+            return b"".join(chunks)
+
         raw_len = self.headers.get("Content-Length", "0")
         try:
             length = max(0, min(int(raw_len), MAX_BODY_BYTES))
@@ -797,15 +834,20 @@ class AgentPotHandler(BaseHTTPRequestHandler):
         content_type: str | None = None,
         extra_headers: dict[str, str] | None = None,
     ) -> None:
-        self.send_response(status)
-        if content_type:
-            self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(payload)))
-        for k, v in (extra_headers or {}).items():
-            self.send_header(k, v)
-        self.end_headers()
-        if payload:
-            self.wfile.write(payload)
+        try:
+            self.send_response(status)
+            if content_type:
+                self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(payload)))
+            for k, v in (extra_headers or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            if payload:
+                self.wfile.write(payload)
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+            self.close_connection = True
+            return
 
     def _send_json(self, status: int, body: Any, extra_headers: dict[str, str] | None = None) -> None:
         encoded = b"" if body is None else json.dumps(body).encode("utf-8")
@@ -1673,10 +1715,11 @@ def main() -> int:
 
     try:
         logger = JsonlLogger(args.log_file)
-    except PermissionError as exc:
+    except OSError as exc:
         print(
             f"ERROR: Cannot write log file '{args.log_file}' ({exc}). "
-            "Ensure the host log directory is writable by UID/GID 2000 (e.g. chown -R 2000:2000).",
+            "Ensure the log volume is mounted (when running with read_only rootfs) "
+            "and owned/writable by UID/GID 2000 (e.g. chown -R 2000:2000).",
             file=sys.stderr,
         )
         return 1
