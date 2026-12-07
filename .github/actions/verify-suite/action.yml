@@ -1,0 +1,33 @@
+# License: GNU AGPLv3 (https://www.gnu.org/licenses/agpl-3.0.en.html)
+name: "AgentPot Python & Schema Verification Suite"
+description: "Set up Python and run AgentPot bytecode compilation, unit tests, clean-CWD import check, and Kibana NDJSON drift verification."
+
+inputs:
+  python-version:
+    description: "Python version to install via actions/setup-python"
+    required: false
+    default: '3.12'
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python ${{ inputs.python-version }}
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Bytecode compile all Python sources
+      shell: bash
+      run: python3 -m py_compile docker/agentpot/dist/*.py tpot-integration/*.py lab/*.py lab/iter*/*.py
+
+    - name: Run unit test suite
+      shell: bash
+      run: python3 -m unittest discover -s docker/agentpot/dist -v
+
+    - name: Verify clean-CWD module import
+      shell: bash
+      run: cd /tmp && PYTHONPATH="$GITHUB_WORKSPACE/docker/agentpot/dist" python3 -c "import agentpot; print('import ok')"
+
+    - name: Verify Kibana NDJSON dashboard has zero drift
+      shell: bash
+      run: python3 tpot-integration/build_kibana_agentpot_dashboard.py && git diff --exit-code tpot-integration/kibana_agentpot_dashboard.ndjson
