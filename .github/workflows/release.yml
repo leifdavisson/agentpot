@@ -18,24 +18,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Bytecode compile all Python sources
-        run: python3 -m py_compile docker/agentpot/dist/*.py tpot-integration/*.py lab/*.py lab/iter*/*.py
-
-      - name: Run unit test suite
-        run: python3 -m unittest discover -s docker/agentpot/dist -v
-
-      - name: Verify clean-CWD module import
-        run: cd /tmp && PYTHONPATH="$GITHUB_WORKSPACE/docker/agentpot/dist" python3 -c "import agentpot; print('import ok')"
-
-      - name: Verify Kibana NDJSON dashboard has zero drift
-        run: |
-          python3 tpot-integration/build_kibana_agentpot_dashboard.py
-          git diff --exit-code tpot-integration/kibana_agentpot_dashboard.ndjson
+      - name: Run verification suite
+        uses: ./.github/actions/verify-suite
 
   publish-ghcr:
     name: Multi-Arch GHCR Build, Push & Provenance
