@@ -30,7 +30,7 @@ services:
       - CHOWN
     security_opt:
       - no-new-privileges:true
-    entrypoint: ["chown", "-R", "2000:2000", "/var/log/agentpot"]
+    entrypoint: ["chown", "2000:2000", "/var/log/agentpot"]
     volumes:
       - ${TPOT_DATA_PATH:-/data}/agentpot/log:/var/log/agentpot
 

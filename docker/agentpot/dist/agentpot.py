@@ -1594,6 +1594,11 @@ class AgentPotServer(ThreadingHTTPServer):
         super().__init__(server_address, AgentPotHandler)
         self.external_port = external_port if external_port is not None else self.server_port
 
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="AgentPot Defensive AI/MCP Honeypot.")
