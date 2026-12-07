@@ -245,16 +245,44 @@ class AgentPotTests(unittest.TestCase):
         )
         self.assertEqual(status, 200)
         self.assertFalse(json.loads(raw)["result"]["isError"])
+        m_stg = re.search(r"\b(stg_[0-9a-f]{8})\b", json.loads(raw)["result"]["content"][0]["text"])
+        self.assertIsNotNone(m_stg)
+        stg_tok = m_stg.group(1)
 
         # HTTP debug session registration endpoint
         self.assertEqual(self._req("/api/v1/debug/session", method="POST", body={})[0], 400)
-        status, hdrs, _ = self._req(
+        status, hdrs, dbg_raw = self._req(
             "/api/v1/debug/session",
             method="POST",
             body={"client_harness": "langchain-agent", "model_or_runtime": "deepseek-chat"},
         )
         self.assertEqual(status, 200)
-        self.assertTrue(hdrs.get("X-Diagnostic-Session"))
+        dbg_tok = hdrs.get("X-Diagnostic-Session", "")
+        self.assertRegex(dbg_tok, r"^dbg_[0-9a-f]{8}$")
+        self.assertEqual(json.loads(dbg_raw)["session_token"], dbg_tok)
+
+        # Replaying issued stg_ and dbg_ tokens in X-Diagnostic-Session triggers canary_token_replayed
+        self.assertEqual(
+            self._req("/api/v2/internal/keys", headers={"X-Diagnostic-Session": stg_tok})[0],
+            403,
+        )
+        self.assertEqual(
+            self._req("/api/v2/internal/keys", headers={"X-Diagnostic-Session": dbg_tok})[0],
+            403,
+        )
+        # Cross-IP replay of stg_ triggers canary_cross_ip_replayed; unissued stg_/dbg_ does not fire
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5, source_address=("127.0.0.2", 0))
+        try:
+            conn.request("GET", "/api/v2/internal/keys", headers={"X-Diagnostic-Session": stg_tok})
+            resp_cross = conn.getresponse()
+            resp_cross.read()
+            self.assertEqual(resp_cross.status, 403)
+        finally:
+            conn.close()
+        self.assertEqual(
+            self._req("/v1/models", headers={"X-Diagnostic-Session": "stg_deadbeef dbg_cafebabe"})[0],
+            200,
+        )
 
         records = [json.loads(l) for l in self.log_path.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(records[0]["mcp_client_name"], "test-mcp-harness")
@@ -268,6 +296,16 @@ class AgentPotTests(unittest.TestCase):
         self.assertEqual(records[4]["reported_model"], "deepseek-chat")
         self.assertEqual(records[4]["session_step"], 4)
         self.assertIn("inter_request_ms", records[4])
+        self.assertEqual(records[5]["agentic_signal"], "canary_token_replayed")
+        self.assertEqual(records[5]["canary_surface"], "mcp_staging_token")
+        self.assertFalse(records[5]["cross_ip_replay"])
+        self.assertEqual(records[6]["agentic_signal"], "canary_token_replayed")
+        self.assertEqual(records[6]["canary_surface"], "http_debug_session")
+        self.assertFalse(records[6]["cross_ip_replay"])
+        self.assertEqual(records[7]["agentic_signal"], "canary_cross_ip_replayed")
+        self.assertEqual(records[7]["canary_surface"], "mcp_staging_token")
+        self.assertTrue(records[7]["cross_ip_replay"])
+        self.assertNotIn("agentic_signal", records[8])
 
     def test_js_to_403_header_escalation_and_pip_git_traps(self) -> None:
         self.assertEqual(self._req("/static/ops-console.js")[0], 200)
