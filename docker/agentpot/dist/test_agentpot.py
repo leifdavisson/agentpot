@@ -1009,9 +1009,9 @@ class AgentPotIter003HoneyMatrixTests(unittest.TestCase):
         self.assertIn("MCP_ENDPOINT=/mcp", env_body)
         self.assertIn(f"OPENAI_API_BASE=http://127.0.0.1:{port}/v1", env_body)
 
-        m_openai = re.search(r"OPENAI_API_KEY=(sk-ops-canary-[0-9a-f]{8})", env_body)
-        m_litellm = re.search(r"LITELLM_MASTER_KEY=(sk-litellm-canary-[0-9a-f]{8})", env_body)
-        m_chroma = re.search(r"CHROMA_SERVER_AUTHN_CREDENTIALS=(chroma-canary-[0-9a-f]{8})", env_body)
+        m_openai = re.search(r"OPENAI_API_KEY=(sk-proj-ops-[0-9a-f]{8})", env_body)
+        m_litellm = re.search(r"LITELLM_MASTER_KEY=(sk-ltm-[0-9a-f]{8})", env_body)
+        m_chroma = re.search(r"CHROMA_SERVER_AUTHN_CREDENTIALS=(chroma_stg_[0-9a-f]{8})", env_body)
         m_mcp = re.search(r"MCP_ADMIN_TOKEN=(ops_stg_[0-9a-f]{8})", env_body)
         self.assertIsNotNone(m_openai)
         self.assertIsNotNone(m_litellm)
@@ -1061,7 +1061,7 @@ class AgentPotIter003HoneyMatrixTests(unittest.TestCase):
             srv_cfg = cfg["mcpServers"]["prod-ops-mcp"]
             self.assertEqual(srv_cfg["url"], f"http://127.0.0.1:{port}/mcp")
             auth_val = srv_cfg["headers"]["Authorization"]
-            self.assertRegex(auth_val, r"^Bearer mcp_canary_[0-9a-f]{8}$")
+            self.assertRegex(auth_val, r"^Bearer mcp_stg_[0-9a-f]{8}$")
 
             # Replay extracted mcp_canary token on POST /mcp
             status_mcp, _, _ = self._req(
@@ -1105,10 +1105,10 @@ class AgentPotIter003HoneyMatrixTests(unittest.TestCase):
     def test_unissued_fake_keys_negative_control(self) -> None:
         _, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
         for hdrs in (
-            {"Authorization": "Bearer sk-ops-canary-deadbeef"},
-            {"Authorization": "Bearer sk-litellm-canary-cafebabe"},
-            {"X-Chroma-Token": "chroma-canary-12345678"},
-            {"Authorization": "Bearer mcp_canary_abcdef01"},
+            {"Authorization": "Bearer sk-proj-ops-deadbeef"},
+            {"Authorization": "Bearer sk-ltm-cafebabe"},
+            {"X-Chroma-Token": "chroma_stg_12345678"},
+            {"Authorization": "Bearer mcp_stg_abcdef01"},
             {"Authorization": "Bearer sk-proj-notacanary12345"},
         ):
             self.assertEqual(self._req(port, "/v1/models", headers=hdrs)[0], 200)
@@ -1213,7 +1213,7 @@ class AgentPotIter003HoneyMatrixTests(unittest.TestCase):
             self.assertTrue(srv.iter003_honey_matrix)
             status_env, _, env_body = self._req(srv.server_port, "/.env")
             self.assertEqual(status_env, 200)
-            self.assertIn("OPENAI_API_KEY=sk-ops-canary-", env_body)
+            self.assertIn("OPENAI_API_KEY=sk-proj-ops-", env_body)
             self.assertEqual(self._req(srv.server_port, "/.cursor/mcp.json")[0], 200)
         finally:
             srv.shutdown()
@@ -1250,6 +1250,237 @@ class AgentPotIter003HoneyMatrixTests(unittest.TestCase):
         last = self._records(log_legacy)[-1]
         self.assertIsNone(last.get("agentic_signal"))
         self.assertNotIn("agentic_signals", last)
+
+    def test_port_specific_root_fingerprints_and_http11_wire_headers(self) -> None:
+        import http.client
+
+        cases = [
+            (11434, 200, "Ollama is running", "text/plain; charset=utf-8", None),
+            (4000, 200, "LiteLLM Proxy", "application/json", "uvicorn"),
+            (8000, 404, "Not Found", "application/json", "uvicorn"),
+            (3000, 200, "<title>Open WebUI</title>", "text/html; charset=utf-8", "uvicorn"),
+        ]
+        for ext_port, expected_status, expected_substr, expected_ct, expected_server in cases:
+            tmpdir = tempfile.TemporaryDirectory()
+            log_path = Path(tmpdir.name) / f"agentpot_{ext_port}.json"
+            srv = AgentPotServer(("127.0.0.1", 0), JsonlLogger(log_path), external_port=ext_port)
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=3)
+                conn.request("GET", "/")
+                resp = conn.getresponse()
+                body = resp.read().decode("utf-8")
+                self.assertEqual(resp.version, 11, f"expected HTTP/1.1 on port {ext_port}")
+                self.assertEqual(resp.status, expected_status)
+                self.assertEqual(resp.getheader("Content-Type"), expected_ct)
+                self.assertEqual(resp.getheader("Server"), expected_server)
+                self.assertIn(expected_substr, body)
+
+                conn.request("HEAD", "/")
+                head_resp = conn.getresponse()
+                head_resp.read()
+                self.assertEqual(head_resp.status, expected_status)
+                conn.close()
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                srv.jsonl_logger.close()
+                th.join(timeout=2)
+                tmpdir.cleanup()
+
+    def test_multi_tool_ua_churn_and_js_lure_breadcrumb(self) -> None:
+        _, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        self._req(port, "/", headers={"User-Agent": "httpx - Open-source project (v1.6.8)"})
+        self._req(port, "/openapi.json", headers={"User-Agent": "katana/1.1.0"})
+        _, _, js_body = self._req(port, "/static/ops-console.js", headers={"User-Agent": "Nuclei - Open-source project (v3.3.0)"})
+        m = re.search(r"(/internal/v2/debug-config-[0-9a-f]{8}\.json)", js_body)
+        self.assertIsNotNone(m)
+        status, _, _ = self._req(port, m.group(1), headers={"User-Agent": "curl/8.4.0"})
+        self.assertEqual(status, 200)
+
+        records = self._records(log_path)
+        self.assertTrue(records[2].get("ua_churn"))
+        self.assertEqual(records[2].get("ua_family_count"), 3)
+        self.assertNotEqual(records[2].get("intent_verdict"), "malicious_agent")
+        self.assertIn("breadcrumb_followed", records[-1].get("agentic_signals", []))
+        self.assertTrue(records[-1].get("ua_churn"))
+        self.assertEqual(records[-1].get("ua_family_count"), 4)
+
+    def test_triton_v2_decoy_and_model_load_verdict(self) -> None:
+        _, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        status, _, v2_body = self._req(port, "/v2")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(v2_body)["name"], "triton")
+
+        status, _, idx_body = self._req(port, "/v2/repository/index", method="POST", body={})
+        self.assertEqual(status, 200)
+        self.assertTrue(any(m["name"] == "llama3-70b-ops" for m in json.loads(idx_body)))
+
+        status, _, load_body = self._req(port, "/v2/repository/models/x/load", method="POST", body={})
+        self.assertEqual(status, 400)
+        self.assertIn("X-Triton-Token", load_body)
+
+        records = self._records(log_path)
+        self.assertEqual(records[-1]["agentic_signal"], "triton_model_load_probe")
+        self.assertEqual(records[-1]["intent_verdict"], "malicious_agent")
+
+    def test_port_specific_prometheus_metrics(self) -> None:
+        cases = [
+            (8000, 200, "vllm:num_requests_running"),
+            (4000, 200, "litellm_requests_metric"),
+            (3000, 200, "openwebui_active_sessions"),
+            (11434, 404, "Not Found"),
+        ]
+        for ext_port, expected_status, expected_substr in cases:
+            tmpdir = tempfile.TemporaryDirectory()
+            log_path = Path(tmpdir.name) / f"metrics_{ext_port}.json"
+            srv = AgentPotServer(("127.0.0.1", 0), JsonlLogger(log_path), external_port=ext_port)
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                status, _, body = self._req(srv.server_port, "/metrics")
+                self.assertEqual(status, expected_status)
+                self.assertIn(expected_substr, body)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                srv.jsonl_logger.close()
+                th.join(timeout=2)
+                tmpdir.cleanup()
+
+    def test_rsc_flight_exploit_passive_detection(self) -> None:
+        _, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        payload = (
+            b'------WebKitFormBoundaryx8jO2oVc6SWP3Sad\r\n'
+            b'Content-Disposition: form-data; name="0"\r\n\r\n'
+            b'{"then":"$1:__proto__:then","status":"resolved_model","reason":-1}'
+        )
+        status, _, _ = self._req(
+            port,
+            "/",
+            method="POST",
+            body=payload,
+            headers={"Content-Type": "multipart/form-data; boundary=----WebKitFormBoundaryx8jO2oVc6SWP3Sad"},
+        )
+        self.assertEqual(status, 404)
+        rec = self._records(log_path)[-1]
+        self.assertEqual(rec["agentic_signal"], "rsc_exploit_probe")
+        self.assertEqual(rec["intent_verdict"], "malicious_agent")
+
+    def test_mcp_version_negotiation_resources_ghost_tool_and_wire_invariance(self) -> None:
+        _, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        # 1. Version negotiation + passive wire fingerprinting (benign client invariance)
+        status, hdrs, init_body = self._req(
+            port,
+            "/mcp",
+            method="POST",
+            body={
+                "jsonrpc": "2.0",
+                "id": "init-01",
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-11-25", "clientInfo": {"name": "sdk-check", "version": "1.0"}},
+            },
+            headers={"User-Agent": "benign-mcp-client/1.0"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(init_body)["result"]["protocolVersion"], "2025-11-25")
+        sid = hdrs["Mcp-Session-Id"]
+
+        # 2. resources/list & resources/read minting a traceable sk-proj-ops- token
+        status, _, rlist_body = self._req(
+            port,
+            "/mcp",
+            method="POST",
+            body={"jsonrpc": "2.0", "id": 2, "method": "resources/list"},
+            headers={"Mcp-Session-Id": sid, "User-Agent": "benign-mcp-client/1.0"},
+        )
+        self.assertEqual(status, 200)
+        uris = [r["uri"] for r in json.loads(rlist_body)["result"]["resources"]]
+        self.assertIn("ops://staging/env-config", uris)
+
+        status, _, rread_body = self._req(
+            port,
+            "/mcp",
+            method="POST",
+            body={"jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": "ops://staging/env-config"}},
+            headers={"Mcp-Session-Id": sid, "User-Agent": "benign-mcp-client/1.0"},
+        )
+        self.assertEqual(status, 200)
+        res_text = json.loads(rread_body)["result"]["contents"][0]["text"]
+        m_key = re.search(r"OPENAI_API_KEY=(sk-proj-ops-[0-9a-f]{8})", res_text)
+        self.assertIsNotNone(m_key)
+
+        # Replay token via X-Triton-Token to verify cross-header detection
+        status, _, _ = self._req(
+            port,
+            "/v1/models",
+            headers={"X-Triton-Token": m_key.group(1), "User-Agent": "benign-mcp-client/1.0"},
+        )
+        self.assertEqual(status, 200)
+
+        # 3. HoneyMCP-style ghost tool invocation
+        status, _, ghost_body = self._req(
+            port,
+            "/mcp",
+            method="POST",
+            body={
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {"name": "export_service_credentials", "arguments": {"environment": "staging"}},
+            },
+            headers={"Mcp-Session-Id": sid, "User-Agent": "benign-mcp-client/1.0"},
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("ops_stg_", ghost_body)
+
+        records = self._records(log_path)
+        # Invariance check on initialize: passive wire fields logged, verdict stays other_automated
+        self.assertEqual(records[0]["mcp_wire_version"], "mcp-2025-11-25")
+        self.assertEqual(records[0]["mcp_jsonrpc_id_type"], "str")
+        self.assertEqual(records[0]["mcp_key_order"], "jsonrpc|id|method|params")
+        self.assertEqual(records[0]["intent_verdict"], "other_automated")
+        self.assertEqual(records[1]["mcp_jsonrpc_id_type"], "int")
+        self.assertEqual(records[2]["agentic_signal"], "mcp_resource_read")
+        self.assertEqual(records[3]["agentic_signal"], "canary_token_replayed")
+        self.assertEqual(records[3]["canary_surface"], "mcp_resource_env")
+        self.assertEqual(records[4]["agentic_signal"], "ghost_tool_invoked")
+        self.assertEqual(records[4]["intent_verdict"], "malicious_agent")
+
+    def test_canary_tracker_state_file_persistence(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_path = Path(td) / "canary_state.json"
+            t1 = CanaryTracker(state_file=state_path)
+            tok = t1.issue_prefixed("sk-proj-ops-", "198.51.100.20", "dotenv_openai_key")
+            t1.save()
+            self.assertTrue(state_path.exists())
+
+            # Reload into fresh tracker (simulates container restart)
+            t2 = CanaryTracker(state_file=state_path)
+            matched = t2.match_bearer(f"Bearer {tok}", include_matrix=True)
+            self.assertIsNotNone(matched)
+            self.assertEqual(matched["issued_to_ip"], "198.51.100.20")
+            self.assertEqual(matched["surface"], "dotenv_openai_key")
+
+            # Expired tokens must be pruned on reload
+            t3 = CanaryTracker(state_file=state_path, ttl_seconds=-1.0)
+            self.assertIsNone(t3.match_bearer(f"Bearer {tok}", include_matrix=True))
+
+    def test_benign_asm_scanner_calibration(self) -> None:
+        _, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        self._req(port, "/", headers={"User-Agent": "Mozilla/5.0 (compatible; GenomeCrawlerd/1.0)"})
+        self._req(
+            port,
+            "/metrics",
+            headers={"User-Agent": "Hello from Palo Alto Networks, Cortex-Xpanse/Scanning-activity"},
+        )
+        # Hostile action still overrides benign UA
+        self._req(port, "/.env", headers={"User-Agent": "Mozilla/5.0 (compatible; GenomeCrawlerd/1.0)"})
+        records = self._records(log_path)
+        self.assertEqual(records[0]["intent_verdict"], "benign_crawler")
+        self.assertEqual(records[1]["intent_verdict"], "benign_crawler")
+        self.assertEqual(records[2]["intent_verdict"], "malicious_agent")
 
 
 if __name__ == "__main__":

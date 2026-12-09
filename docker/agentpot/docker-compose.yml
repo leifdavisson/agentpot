@@ -69,6 +69,8 @@ services:
       - "3000,4000,8000,11434"
       - "--log-file"
       - "/var/log/agentpot/agentpot.json"
+      - "--state-file"
+      - "/var/log/agentpot/canary_state.json"
 
 networks:
   agentpot_local:

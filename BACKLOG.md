@@ -2,7 +2,7 @@
 
 This backlog tracks deferred features, decoy surfaces, and operational initiatives intentionally excluded from Iterations 001–003 to maintain strict Gate 1 (lab validity), Gate 2 (empirical WAN demand), and Gate 3 (resource & containment budget: `<5 ms` p95 latency, `<30 MiB` RSS, `0` pip dependencies, `0` defender-side LLM calls, `0` outbound handler connections) discipline.
 
-> **Current Gate 2 Baseline (`hive` WAN Telemetry, `2026-12-06T10:54:03Z`–`17:40:29Z`, ~6.8h):** `20` external WAN events across `12` unique IPs, `5` WAN `404`s (`/pbxapi/index.php` x2, `/favicon.ico` x1, `/solr/admin/info/system` x1, `/solr/admin/cores` x1), **`0` AI/MCP/LLM/A2A/GraphQL/workflow 404 hits**, and **`0` confirmed malicious WAN IPs**. Iteration 002 MCP/NAT fixes and the Iteration 003 `.env` / IDE MCP honey-key matrix are promoted to **default-on** as of commit `2da10d6` (with `--disable-iter002-fixes` and `--disable-iter003-honey-matrix` rollback flags).
+> **Current Gate 2 Baseline (`hive` WAN Telemetry, `2026-12-06T10:54:03Z`–`2026-12-09T05:30:03Z`, ~66.6h):** `369` external WAN events across `131` unique IPs (`187` WAN `404`s), including `1` [NVIDIA Triton Inference Server](https://github.com/triton-inference-server/server) `POST /v2/repository/models/x/load` probe, `15` `/metrics` sweeps, `6` Next.js/React Server Components (`$1:__proto__:then`) exploit payloads on `:3000`, and multi-client MCP `initialize` handshakes (`protocolVersion` `2024-11-05` and `2025-11-25`). Iteration 004 promotes port-differentiated `HTTP/1.1` banners, non-obvious canary prefixes, passive `ua_churn` telemetry, Triton V2 + `/metrics` decoys, passive RSC exploit detection, MCP version negotiation + `resources/list`/`resources/read` + [HoneyMCP](https://github.com/barvhaim/HoneyMCP)-style ghost tool, passive MCP wire fingerprinting (Item #4), and restart-safe `--state-file` canary persistence.
 
 ---
 
@@ -25,8 +25,8 @@ This backlog tracks deferred features, decoy surfaces, and operational initiativ
 - **Safety Constraints**: Strictly read-only/static JSON responses; never evaluate user-supplied Python/JS code blocks; zero outbound webhook execution.
 
 ## 4. Full Passive MCP SDK Wire Fingerprinting
-- **Status**: Deferred (secondary to Iteration 003 Honey-Key Matrix)
-- **Scope**: Log passive, non-verdict telemetry fields for MCP client wire characteristics (`protocolVersion`, JSON-RPC `id` type/pattern, top-level JSON key order, `clientInfo` + `capabilities` hash) to support offline clustering of MCP harnesses ([Model Context Protocol](https://github.com/modelcontextprotocol/modelcontextprotocol)) without affecting detection verdicts.
+- **Status**: Implemented (Iteration 004)
+- **Scope**: Log passive, non-verdict telemetry fields for MCP client wire characteristics (`mcp_wire_version`, `mcp_jsonrpc_id_type`, `mcp_key_order`, alongside `mcp_client_name`, `mcp_client_version`, and `mcp_client_capabilities`) to support offline clustering of MCP harnesses ([Model Context Protocol](https://github.com/modelcontextprotocol/modelcontextprotocol)) without affecting detection verdicts.
 - **Gate 2 / Activation Criteria**: Completion of Iteration 003 + observed multi-harness MCP traffic in WAN or expanded multi-framework lab corpus (e.g., Cursor, Claude Desktop, HexStrike, PentAGI, CAI).
 - **Safety Constraints**: **Invariance contract**: wire fingerprint fields must NEVER contribute to `agent_score`, `actor_class`, or `intent_verdict` (must pass Condition 3 zero-UA and protocol/ID/key-order invariance tests).
 
