@@ -11,6 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 OUT_FILE = ROOT / "kibana_agentpot_dashboard.ndjson"
+AGENTPOT_BASE_QUERY = 'type.keyword: "AgentPot" and not src_ip.keyword: (127.* or 192.168.* or 10.* or 172.16.*)'
 
 
 def _wrap_panel(
@@ -25,6 +26,7 @@ def _wrap_panel(
     query: str = "",
     description: str = "",
 ) -> tuple[dict, dict]:
+    effective_query = f"({AGENTPOT_BASE_QUERY}) and ({query})" if query else AGENTPOT_BASE_QUERY
     panel = {
         "type": "lens",
         "panelIndex": panel_id,
@@ -48,7 +50,7 @@ def _wrap_panel(
                 ],
                 "state": {
                     "visualization": vis_state,
-                    "query": {"query": query, "language": "kuery"},
+                    "query": {"query": effective_query, "language": "kuery"},
                     "filters": [],
                     "datasourceStates": {
                         "formBased": {
@@ -501,6 +503,38 @@ def build_agentpot_dashboard() -> dict:
             size=10,
             query="mcp_wire_version: *",
             description="Non-verdict passive MCP SDK protocolVersion telemetry (prefixed mcp-* to prevent ES date auto-mapping) from POST /mcp initialize handshakes.",
+        ),
+        hbar_panel(
+            "p-ag-subtype",
+            "Traffic Subtype Breakdown (Decomposing other_automated)",
+            {"x": 0, "y": 107, "w": 16, "h": 14},
+            "Traffic Subtype",
+            "traffic_subtype.keyword",
+            "Events",
+            size=10,
+            description="Orthogonal behavioral breakdown separating ai_inference_hijacker, ai_cred_harvester, exploit_probe, headless_browser_recon, mcp_or_api_discoverer, wordlist_vuln_scanner, asm_or_internet_survey, and banner_grabber.",
+        ),
+        hbar_panel(
+            "p-ag-llm-models",
+            "LLMjacker Target Models & Inference Probes",
+            {"x": 16, "y": 107, "w": 16, "h": 14},
+            "Target Model",
+            "llm_model.keyword",
+            "Prompts",
+            size=10,
+            query="llm_model: *",
+            description="Model IDs targeted by LLM inference probes on /api/chat, /api/generate, and /v1/chat/completions.",
+        ),
+        hbar_panel(
+            "p-ag-iter005",
+            "AI Credential Traversal, Chaining & JS Execution",
+            {"x": 32, "y": 107, "w": 16, "h": 14},
+            "Signal / Subtype",
+            "traffic_subtype.keyword",
+            "Hits",
+            size=10,
+            query="agentic_signals.keyword: (ai_cred_traversal_probe or catalog_to_inference_chained or path_traversal_probe) or js_runtime_executed: true",
+            description="High-confidence Iteration 005 captures: .claude/.credentials.json & .codex/auth.json traversals, dynamic /api/tags -> inference chaining, and headless browser JS executions.",
         ),
     ]
 

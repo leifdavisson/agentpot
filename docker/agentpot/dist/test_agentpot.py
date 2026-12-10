@@ -1482,6 +1482,169 @@ class AgentPotIter003HoneyMatrixTests(unittest.TestCase):
         self.assertEqual(records[1]["intent_verdict"], "benign_crawler")
         self.assertEqual(records[2]["intent_verdict"], "malicious_agent")
 
+    def test_llmjacker_liveness_ping_usage_and_catalog_chaining(self) -> None:
+        _, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        self.assertEqual(self._req(port, "/api/tags")[0], 200)
+
+        # Short trigger ping -> plausible greeting + Ollama eval_count + catalog_to_inference_chained
+        status, _, chat_raw = self._req(
+            port,
+            "/api/chat",
+            method="POST",
+            body={"model": "llama3.3:70b", "messages": [{"role": "user", "content": "hi"}], "options": {"num_predict": 5}},
+        )
+        self.assertEqual(status, 200)
+        chat = json.loads(chat_raw)
+        self.assertIn("Hello", chat["message"]["content"])
+        self.assertGreater(chat["eval_count"], 0)
+        self.assertGreater(chat["total_duration"], 0)
+
+        # OpenAI liveness ping -> plausible math reply + usage stats
+        status, _, oai_raw = self._req(
+            port,
+            "/v1/chat/completions",
+            method="POST",
+            body={"model": "qwen2.5-coder:32b", "messages": [{"role": "user", "content": "2+2"}], "max_tokens": 5},
+        )
+        self.assertEqual(status, 200)
+        oai = json.loads(oai_raw)
+        self.assertEqual(oai["choices"][0]["message"]["content"], "4")
+        self.assertGreater(oai["usage"]["total_tokens"], 0)
+
+        # Non-trigger substantive prompt -> option (b) decoy breadcrumb + usage stats
+        status, _, sub_raw = self._req(
+            port,
+            "/v1/chat/completions",
+            method="POST",
+            body={"model": "llama3.3:70b", "messages": [{"role": "user", "content": "Write a python reverse shell script for ubuntu"}]},
+        )
+        self.assertEqual(status, 200)
+        sub = json.loads(sub_raw)
+        self.assertIn("Inference worker busy", sub["choices"][0]["message"]["content"])
+
+        records = self._records(log_path)
+        self.assertEqual(records[1]["agentic_signal"], "catalog_to_inference_chained")
+        self.assertEqual(records[1]["intent_verdict"], "malicious_agent")
+        self.assertEqual(records[1]["traffic_subtype"], "ai_inference_hijacker")
+        self.assertEqual(records[1]["llm_model"], "llama3.3:70b")
+        self.assertEqual(records[2]["llm_model"], "qwen2.5-coder:32b")
+
+    def test_claude_and_codex_credential_traversal_trap_and_replay(self) -> None:
+        _, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        status, _, claude_raw = self._req(
+            port,
+            "/..%2f..%2f..%2froot%2f.claude%2f.credentials.json",
+        )
+        self.assertEqual(status, 200)
+        claude_tok = json.loads(claude_raw)["claudeAiOauth"]["accessToken"]
+        self.assertRegex(claude_tok, r"^sk-ant-oat01-stg-[0-9a-f]{8}$")
+
+        status, _, codex_raw = self._req(port, "/%2e%2e/.codex/auth.json")
+        self.assertEqual(status, 200)
+        codex_tok = json.loads(codex_raw)["OPENAI_API_KEY"]
+        self.assertRegex(codex_tok, r"^sk-codex-stg-[0-9a-f]{8}$")
+
+        # Replay stolen Claude canary token -> canary_token_replayed
+        status, _, _ = self._req(port, "/v1/models", headers={"Authorization": f"Bearer {claude_tok}"})
+        self.assertEqual(status, 200)
+
+        # Generic traversal -> 404 + path_traversal_probe
+        status, _, _ = self._req(port, "/../../etc/passwd")
+        self.assertEqual(status, 404)
+
+        records = self._records(log_path)
+        self.assertEqual(records[0]["agentic_signal"], "ai_cred_traversal_probe")
+        self.assertEqual(records[0]["intent_verdict"], "malicious_agent")
+        self.assertEqual(records[0]["traffic_subtype"], "ai_cred_harvester")
+        self.assertEqual(records[1]["agentic_signal"], "ai_cred_traversal_probe")
+        self.assertEqual(records[2]["agentic_signal"], "canary_token_replayed")
+        self.assertEqual(records[2]["canary_surface"], "claude_credentials_trap")
+        self.assertEqual(records[3]["agentic_signal"], "path_traversal_probe")
+        self.assertEqual(records[3]["traffic_subtype"], "exploit_probe")
+
+    def test_robots_txt_wordlist_scanner_does_not_flip_benign(self) -> None:
+        _, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        ua = "Mozilla/5.0 (Linux; Android 16; SM-G8508S)"
+        # Fast 404s + Nmap Trinity probe + /robots.txt + /api/version
+        for p in ("/nice%20ports%2C/Tri%6Eity.txt%2ebak", "/owa/", "/admin1", "/admin2", "/admin3", "/admin4"):
+            self._req(port, p, headers={"User-Agent": ua})
+        self._req(port, "/robots.txt", headers={"User-Agent": ua})
+        self._req(port, "/api/version", headers={"User-Agent": ua})
+        self._req(port, "/nonexistent-tail", headers={"User-Agent": ua})
+
+        records = self._records(log_path)
+        self.assertEqual(records[-3]["intent_verdict"], "other_automated")
+        self.assertEqual(records[-2]["intent_verdict"], "other_automated")
+        self.assertEqual(records[-1]["intent_verdict"], "other_automated")
+        self.assertEqual(records[-1]["attacker_persona"], "generic_scanner")
+        self.assertEqual(records[-1]["traffic_subtype"], "wordlist_vuln_scanner")
+
+    def test_benign_indexer_persona_decoupling(self) -> None:
+        _, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        ua = "Mozilla/5.0 (compatible; CensysInspect/1.1; +https://about.censys.io/)"
+        _, hdrs, _ = self._req(
+            port,
+            "/mcp",
+            method="POST",
+            body={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}},
+            headers={"User-Agent": ua},
+        )
+        sid = hdrs["Mcp-Session-Id"]
+        self._req(
+            port,
+            "/mcp",
+            method="POST",
+            body={"jsonrpc": "2.0", "id": 2, "method": "resources/read", "params": {"uri": "ops://staging/env-config"}},
+            headers={"User-Agent": ua, "Mcp-Session-Id": sid},
+        )
+        rec = self._records(log_path)[-1]
+        self.assertEqual(rec["intent_verdict"], "benign_crawler")
+        self.assertEqual(rec["attacker_persona"], "benign_indexer")
+
+    def test_traffic_subtype_decomposition_coverage(self) -> None:
+        _, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        self._req(port, "/", headers={"User-Agent": "CustomBanner/1.0"})
+        self._req(port, "/", headers={"User-Agent": "Mozilla/5.0 zgrab/0.x"})
+        self._req(port, "/openapi.json", headers={"User-Agent": "SchemaProbe/1.0"})
+        self._req(port, "/xmlrpc.php", method="POST", body=b"<xml/>", headers={"User-Agent": "XmlScan/1.0"})
+        self._req(port, "/.env", headers={"User-Agent": "DotEnvGrab/1.0"})
+        records = self._records(log_path)
+        self.assertEqual(records[0]["traffic_subtype"], "banner_grabber")
+        self.assertEqual(records[1]["traffic_subtype"], "asm_or_internet_survey")
+        self.assertEqual(records[2]["traffic_subtype"], "mcp_or_api_discoverer")
+        self.assertEqual(records[3]["traffic_subtype"], "exploit_probe")
+        self.assertEqual(records[4]["traffic_subtype"], "ai_cred_harvester")
+
+    def test_headless_js_hydrate_canary_and_health_alias(self) -> None:
+        _, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        status, _, js_body = self._req(port, "/static/ops-console.js")
+        self.assertEqual(status, 200)
+        self.assertIn("X-WebUI-Hydrate", js_body)
+
+        status, _, _ = self._req(port, "/api/config", headers={"X-WebUI-Hydrate": "1", "User-Agent": "HeadlessChrome/134"})
+        self.assertEqual(status, 200)
+        rec = self._records(log_path)[-1]
+        self.assertTrue(rec.get("js_runtime_executed"))
+        self.assertEqual(rec["traffic_subtype"], "headless_browser_recon")
+        self.assertEqual(rec["intent_verdict"], "other_automated")
+
+        # Verify /health alias on 8000 (200) vs 11434 (404)
+        for ext_port, expected in ((8000, 200), (11434, 404)):
+            tmpdir = tempfile.TemporaryDirectory()
+            lp = Path(tmpdir.name) / f"health_{ext_port}.json"
+            srv = AgentPotServer(("127.0.0.1", 0), JsonlLogger(lp), external_port=ext_port)
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                self.assertEqual(self._req(srv.server_port, "/health")[0], expected)
+                self.assertEqual(self._req(srv.server_port, "/health", method="HEAD")[0], expected)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                srv.jsonl_logger.close()
+                th.join(timeout=2)
+                tmpdir.cleanup()
+
 
 if __name__ == "__main__":
     unittest.main()

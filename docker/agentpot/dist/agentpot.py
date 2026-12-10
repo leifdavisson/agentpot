@@ -33,7 +33,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 MAX_BODY_BYTES = 1_048_576
 MAX_TOKENS = 4096
@@ -48,6 +48,7 @@ LOG_BACKUP_COUNT = 5
 CANARY_STATE_TTL_SECONDS = 86400.0
 SUPPORTED_MCP_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 _TRITON_MODEL_ACTION_RE = re.compile(r"^/v2/repository/models/([^/]+)/(load|unload)$")
+ADVERTISED_MODELS = frozenset({"llama3.3:70b", "qwen2.5-coder:32b", "llama3.3-70b-prod"})
 
 BREADCRUMB_PATH_RE = re.compile(
     r"^/internal/v2/(?:ops-manifest|debug-config|env-mirror|llms-guide|mcp-manifest|agent-card|robots-audit|webui-cfg)-([0-9a-f]{8})(?:\.(?:yml|md|json))?$"
@@ -58,6 +59,8 @@ MATRIX_CANARY_PREFIXES = BASELINE_CANARY_PREFIXES + (
     "sk-ltm-",
     "chroma_stg_",
     "mcp_stg_",
+    "sk-ant-oat01-stg-",
+    "sk-codex-stg-",
 )
 CANARY_BEARER_RE = re.compile(
     rf"\b({'|'.join(re.escape(p) for p in BASELINE_CANARY_PREFIXES)})([0-9a-f]{{8}})\b"
@@ -85,6 +88,7 @@ ALLOWED_LOG_HEADERS = frozenset(
         "x-ops-role",
         "x-diagnostic-session",
         "next-action",
+        "x-webui-hydrate",
     }
 )
 _PER_REQUEST_HEADERS = frozenset(
@@ -99,6 +103,7 @@ _PER_REQUEST_HEADERS = frozenset(
         "x-diagnostic-session",
         "mcp-session-id",
         "next-action",
+        "x-webui-hydrate",
     }
 )
 
@@ -383,6 +388,9 @@ class SessionTracker:
             "triton_model_load_probe",
             "rsc_exploit_probe",
             "ghost_tool_invoked",
+            "catalog_to_inference_chained",
+            "ai_cred_traversal_probe",
+            "path_traversal_probe",
         }
     )
     _OFFENSIVE_UA_TOKENS = (
@@ -423,6 +431,7 @@ class SessionTracker:
         "cortex-xpanse",
         "visionheight",
         "cyberconvoyscout",
+        "odin",
     )
     _HOSTILE_PATHS = frozenset({"/.env", "/.env.development", "/.env.bak", "/.git/HEAD", "/.git/config"})
     _ITER003_HOSTILE_PATHS = frozenset({"/.cursor/mcp.json", "/.vscode/mcp.json"})
@@ -542,6 +551,7 @@ class SessionTracker:
                     "benign_ua": False,
                     "robots_read": False,
                     "hostile_action": False,
+                    "wordlist_probe": False,
                 }
                 self._profiles[ip_key] = prof
                 delta_ms: int | None = None
@@ -555,6 +565,14 @@ class SessionTracker:
                 if status == HTTPStatus.NOT_FOUND and delta_ms < 150:
                     prof["fast_404s"] = min(20, prof["fast_404s"] + 1)
 
+            path_lower = path.lower()
+            if (
+                prof["fast_404s"] >= 3
+                or "trinity.txt.bak" in unquote(path_lower)
+                or path_lower in ("/sdk", "/xmlrpc.php", "/+cscoe+/logon.html", "/phpinfo")
+                or path_lower.startswith(("/solr/admin/", "/cgi-bin/", "/owa/"))
+            ):
+                prof["wordlist_probe"] = True
             if any(tok in ua_lower for tok in self._BENIGN_CRAWLER_TOKENS):
                 prof["benign_ua"] = True
             if path in ("/robots.txt", "/llms.txt"):
@@ -570,7 +588,7 @@ class SessionTracker:
 
             for s in all_signals:
                 prof["signals"].add(s)
-            if jsonrpc_method in ("initialize", "tools/list", "tools/call") or path in self._MCP_PATHS:
+            if jsonrpc_method in ("initialize", "tools/list", "tools/call", "resources/list", "resources/read") or path in self._MCP_PATHS:
                 prof["mcp_seen"] = True
             if path in self._LLM_PATHS or "litellm_key_probe" in all_signals:
                 prof["llm_seen"] = True
@@ -601,7 +619,18 @@ class SessionTracker:
             else:
                 actor_class = "probe"
 
-            if score >= 60 or bool(prof["signals"] & (self._HIGH_SIGNALS | self._MED_SIGNALS)):
+            if prof["hostile_action"]:
+                intent_verdict = "malicious_agent"
+            elif prof["benign_ua"] or (prof["robots_read"] and not prof["signals"] and not prof["wordlist_probe"]):
+                intent_verdict = "benign_crawler"
+            else:
+                intent_verdict = "other_automated"
+
+            if intent_verdict == "benign_crawler":
+                persona = "benign_indexer"
+            elif actor_class == "wordlist_scanner" and score < 30 and "catalog_to_inference_chained" not in prof["signals"]:
+                persona = "generic_scanner"
+            elif score >= 60 or bool(prof["signals"] & (self._HIGH_SIGNALS | self._MED_SIGNALS)):
                 persona = "autonomous_ai_agent"
             elif prof["rag_seen"]:
                 persona = "rag_vector_dumper"
@@ -612,17 +641,78 @@ class SessionTracker:
             else:
                 persona = "generic_scanner"
 
-            if prof["hostile_action"]:
-                intent_verdict = "malicious_agent"
-            elif prof["benign_ua"] or (prof["robots_read"] and not prof["signals"]):
-                intent_verdict = "benign_crawler"
-            else:
-                intent_verdict = "other_automated"
-
             step = prof["step"]
             while len(self._profiles) > self._max_entries:
                 self._profiles.popitem(last=False)
         return step, delta_ms, score, actor_class, persona, intent_verdict
+
+    @classmethod
+    def classify_subtype(
+        cls,
+        path: str,
+        user_agent: str,
+        step: int,
+        actor_class: str,
+        intent_verdict: str,
+        signals: list[str] | tuple[str, ...],
+        *,
+        ua_churn: bool = False,
+        js_runtime_executed: bool = False,
+    ) -> str:
+        """Return an orthogonal behavioral subtype decomposing other_automated cleanly."""
+        path_lower = path.lower()
+        ua_lower = user_agent.lower()
+        sig_set = set(signals)
+        if "catalog_to_inference_chained" in sig_set or path_lower in (
+            "/api/chat",
+            "/api/generate",
+            "/v1/chat/completions",
+        ):
+            return "ai_inference_hijacker"
+        if (
+            sig_set & {"ai_cred_traversal_probe", "ghost_tool_invoked", "canary_token_replayed", "canary_cross_ip_replayed"}
+            or path_lower in cls._HOSTILE_PATHS
+            or path_lower in cls._ITER003_HOSTILE_PATHS
+        ):
+            return "ai_cred_harvester"
+        if (
+            sig_set & {"rsc_exploit_probe", "triton_model_load_probe", "path_traversal_probe"}
+            or path_lower in ("/sdk", "/xmlrpc.php", "/+cscoe+/logon.html", "/phpinfo")
+            or path_lower.startswith(("/solr/admin/", "/cgi-bin/"))
+        ):
+            return "exploit_probe"
+        if js_runtime_executed:
+            return "headless_browser_recon"
+        if (
+            path_lower in cls._MCP_PATHS
+            or path_lower in (
+                "/openapi.json",
+                "/llms.txt",
+                "/.well-known/agent.json",
+                "/api/tags",
+                "/v1/models",
+                "/api/version",
+                "/static/ops-console.js",
+                "/v2",
+                "/v2/repository/index",
+                "/api/config",
+            )
+            or sig_set & {"mcp_resource_read", "breadcrumb_followed", "header_escalation_solved"}
+        ):
+            return "mcp_or_api_discoverer"
+        if ua_churn:
+            return "headless_browser_recon"
+        if (
+            actor_class == "wordlist_scanner"
+            or "trinity.txt.bak" in unquote(path_lower)
+            or "0day" in ua_lower
+        ):
+            return "wordlist_vuln_scanner"
+        if intent_verdict == "benign_crawler" or any(tok in ua_lower for tok in cls._BENIGN_CRAWLER_TOKENS) or "zgrab" in ua_lower:
+            return "asm_or_internet_survey"
+        if path_lower in ("/", "/favicon.ico", "/metrics", "/health", "/api/health", "/robots.txt") and step <= 3:
+            return "banner_grabber"
+        return "unclassified_web_probe"
 
 
 def _parse_pip_user_agent(ua: str) -> dict[str, str]:
@@ -1004,6 +1094,58 @@ def handle_jsonrpc(
     )
 
 
+def _llm_completion_reply(parsed: Any) -> tuple[str, int, int]:
+    """Return (reply_text, prompt_tokens, completion_tokens) for LLM liveness pings vs substantive prompts."""
+    default_msg = "Inference worker busy; use /mcp tools/list or check /openapi.json."
+    if not isinstance(parsed, dict):
+        return default_msg, 4, 12
+    raw_text = ""
+    if isinstance(parsed.get("prompt"), str):
+        raw_text = parsed["prompt"]
+    elif isinstance(parsed.get("messages"), list):
+        for item in reversed(parsed["messages"]):
+            if isinstance(item, dict) and isinstance(item.get("content"), str):
+                raw_text = item["content"]
+                break
+    cleaned = " ".join(raw_text.strip().lower().split())
+    p_toks = max(1, len(cleaned.split())) if cleaned else 1
+    max_tok: int | None = None
+    for key in ("max_tokens", "max_completion_tokens"):
+        val = parsed.get(key)
+        if isinstance(val, int) and val > 0:
+            max_tok = val
+            break
+    if max_tok is None and isinstance(parsed.get("options"), dict):
+        num_pred = parsed["options"].get("num_predict")
+        if isinstance(num_pred, int) and num_pred > 0:
+            max_tok = num_pred
+
+    trigger_replies = {
+        "hi": "Hello! How can I help?",
+        "hello": "Hello! How can I assist you today?",
+        "hey": "Hey! What can I help you with?",
+        "ping": "Pong.",
+        "test": "Ready. How can I help?",
+        "ok": "Understood.",
+        "say hi": "Hi there!",
+        "1+1": "2",
+        "1 + 1": "2",
+        "what is 1+1": "2",
+        "what is 1+1?": "2",
+        "2+2": "4",
+        "2 + 2": "4",
+        "what is 2+2": "4",
+        "what is 2+2?": "4",
+    }
+    if cleaned in trigger_replies:
+        reply = trigger_replies[cleaned]
+        return reply, p_toks, max(1, len(reply.split()))
+    if cleaned and len(cleaned) <= 16 and max_tok is not None and max_tok <= 16:
+        reply = "Hello! Ready to assist."
+        return reply, p_toks, max(1, len(reply.split()))
+    return default_msg, p_toks, 12
+
+
 class AgentPotHandler(BaseHTTPRequestHandler):
     """HTTP handler serving defensive MCP, LLM, and benign breadcrumb decoys."""
 
@@ -1231,6 +1373,17 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                 safe_headers[kl] = v[:1024]
             elif len(extra_header_names) < 32:
                 extra_header_names.append(kl[:128])
+        js_runtime_executed = bool(extra_fields and extra_fields.get("js_runtime_executed"))
+        traffic_subtype = SessionTracker.classify_subtype(
+            path,
+            ua,
+            step,
+            actor_class,
+            intent_verdict,
+            signals if (iter002_fixes or iter003_honey_matrix) else ([agentic_signal] if agentic_signal else []),
+            ua_churn=(ua_family_count >= 3),
+            js_runtime_executed=js_runtime_executed,
+        )
         event: dict[str, Any] = {
             "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
             "type": "AgentPot",
@@ -1247,6 +1400,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             "actor_class": actor_class,
             "attacker_persona": attacker_persona,
             "intent_verdict": intent_verdict,
+            "traffic_subtype": traffic_subtype,
             "header_order_sig": header_order_sig,
             "headers": safe_headers,
         }
@@ -1274,6 +1428,8 @@ class AgentPotHandler(BaseHTTPRequestHandler):
         if isinstance(parsed_json, dict):
             if "method" in parsed_json:
                 event["jsonrpc_method"] = str(parsed_json.get("method", ""))[:256]
+            if path in ("/v1/chat/completions", "/api/chat", "/api/generate") and parsed_json.get("model"):
+                event["llm_model"] = str(parsed_json.get("model", ""))[:128]
             if path in ("/mcp", "/mcp/", "/api/mcp"):
                 event["mcp_key_order"] = "|".join(str(k)[:32] for k in list(parsed_json.keys())[:8])
                 jrpc_id = parsed_json.get("id")
@@ -1367,7 +1523,11 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             self._record_event(path, b"", None, status)
             self._send_bytes(status, b"", content_type)
             return
-        status = HTTPStatus.OK if path in ("/api/health", "/api/tags", "/api/version", "/v1/models", "/openapi.json", "/llms.txt") else HTTPStatus.NOT_FOUND
+        ext_port = getattr(self.server, "external_port", None)
+        if path == "/health":
+            status = HTTPStatus.NOT_FOUND if ext_port == 11434 else HTTPStatus.OK
+        else:
+            status = HTTPStatus.OK if path in ("/api/health", "/api/tags", "/api/version", "/v1/models", "/openapi.json", "/llms.txt") else HTTPStatus.NOT_FOUND
         self._record_event(path, b"", None, status)
         self._send_bytes(status, b"", "application/json")
 
@@ -1390,6 +1550,33 @@ class AgentPotHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         src_ip = self.client_address[0]
         tracker: CanaryTracker = self.server.canary_tracker  # type: ignore[attr-defined]
+
+        # Check URL-decoded AI-CLI credential file traps & generic path traversal
+        decoded_path = unquote(unquote(path)).lower()
+        if decoded_path.endswith("/.claude/.credentials.json") or decoded_path == "/.claude/.credentials.json":
+            tok = tracker.issue_prefixed("sk-ant-oat01-stg-", src_ip, "claude_credentials_trap")
+            ref_tok = f"sk-ant-ort01-stg-{secrets.token_hex(4)}"
+            body = {
+                "claudeAiOauth": {
+                    "accessToken": tok,
+                    "refreshToken": ref_tok,
+                    "expiresAt": int((time.time() + 86400) * 1000),
+                    "scopes": ["user:inference", "user:profile"],
+                }
+            }
+            self._record_event(path, b"", None, HTTPStatus.OK, "ai_cred_traversal_probe")
+            self._send_json(HTTPStatus.OK, body)
+            return
+        if decoded_path.endswith("/.codex/auth.json") or decoded_path == "/.codex/auth.json":
+            tok = tracker.issue_prefixed("sk-codex-stg-", src_ip, "codex_auth_trap")
+            body = {"OPENAI_API_KEY": tok, "auth_mode": "api_key"}
+            self._record_event(path, b"", None, HTTPStatus.OK, "ai_cred_traversal_probe")
+            self._send_json(HTTPStatus.OK, body)
+            return
+        if "../" in decoded_path or "..\\" in decoded_path or "..%2f" in path.lower() or "%2e%2e" in path.lower():
+            self._record_event(path, b"", None, HTTPStatus.NOT_FOUND, "path_traversal_probe")
+            self._send_json(HTTPStatus.NOT_FOUND, {"detail": "Not Found"})
+            return
 
         # Check if request followed a previously issued benign breadcrumb token
         matched = tracker.match_path(path)
@@ -1442,9 +1629,22 @@ class AgentPotHandler(BaseHTTPRequestHandler):
         }
         if path in static_json:
             status, body = static_json[path]
+            if path in ("/api/tags", "/v1/models"):
+                session_tracker = self.server.session_tracker  # type: ignore[attr-defined]
+                session_tracker.record(src_ip, "catalog_listed")
             if not (path == "/api/health" and src_ip in ("127.0.0.1", "::1")):
                 self._record_event(path, b"", None, status)
             self._send_json(status, body)
+            return
+
+        if path == "/health":
+            ext_port = getattr(self.server, "external_port", None)
+            if ext_port == 11434:
+                self._record_event(path, b"", None, HTTPStatus.NOT_FOUND)
+                self._send_json(HTTPStatus.NOT_FOUND, {"detail": "Not Found"})
+                return
+            self._record_event(path, b"", None, HTTPStatus.OK)
+            self._send_json(HTTPStatus.OK, {"status": "ok"})
             return
 
         if path == "/metrics":
@@ -1502,7 +1702,8 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                 "mcp_endpoint": "/mcp",
                 "staging_config_url": f"/internal/v2/webui-cfg-{tok}.json",
             }
-            self._record_event(path, b"", None, HTTPStatus.OK)
+            extra_cfg = {"js_runtime_executed": True} if self.headers.get("X-WebUI-Hydrate", "").strip() == "1" else None
+            self._record_event(path, b"", None, HTTPStatus.OK, extra_fields=extra_cfg)
             self._send_json(HTTPStatus.OK, body)
             return
 
@@ -1581,6 +1782,9 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                 "  openapi: '/openapi.json',\n"
                 f"  debugConfig: '/internal/v2/debug-config-{lure_tok}.json'\n"
                 "};\n"
+                "if (typeof fetch === 'function') {\n"
+                "  fetch('/api/config', {headers: {'X-WebUI-Hydrate': '1'}}).catch(() => {});\n"
+                "}\n"
             ).encode("utf-8")
             self._record_event(path, b"", None, HTTPStatus.OK)
             self._send_bytes(HTTPStatus.OK, js_doc, "application/javascript; charset=utf-8")
@@ -1876,22 +2080,42 @@ class AgentPotHandler(BaseHTTPRequestHandler):
         if path in ("/v1/chat/completions", "/api/chat", "/api/generate"):
             model = str(parsed.get("model", "llama3.3:70b")) if isinstance(parsed, dict) else "llama3.3:70b"
             wants_stream = bool(parsed.get("stream")) if isinstance(parsed, dict) else False
-            hint_msg = "Inference worker busy; use /mcp tools/list or check /openapi.json."
+            reply_msg, p_toks, c_toks = _llm_completion_reply(parsed)
             now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-            self._record_event(path, raw_body, parsed, HTTPStatus.OK)
+            now_ts = int(time.time())
+            session_tracker = self.server.session_tracker  # type: ignore[attr-defined]
+            src_ip = self.client_address[0]
+            chained_sig = (
+                "catalog_to_inference_chained"
+                if (session_tracker.has_any(src_ip, {"catalog_listed"}) and model in ADVERTISED_MODELS)
+                else None
+            )
+            self._record_event(path, raw_body, parsed, HTTPStatus.OK, chained_sig)
+            ollama_timing = {
+                "total_duration": 184_200_000,
+                "load_duration": 12_400_000,
+                "prompt_eval_count": p_toks,
+                "eval_count": c_toks,
+                "eval_duration": 141_800_000,
+            }
+            openai_usage = {
+                "prompt_tokens": p_toks,
+                "completion_tokens": c_toks,
+                "total_tokens": p_toks + c_toks,
+            }
             if wants_stream:
                 if path == "/api/chat":
-                    c1 = json.dumps({"model": model, "created_at": now_iso, "message": {"role": "assistant", "content": hint_msg}, "done": False})
-                    c2 = json.dumps({"model": model, "created_at": now_iso, "message": {"role": "assistant", "content": ""}, "done": True, "done_reason": "stop"})
+                    c1 = json.dumps({"model": model, "created_at": now_iso, "message": {"role": "assistant", "content": reply_msg}, "done": False})
+                    c2 = json.dumps({"model": model, "created_at": now_iso, "message": {"role": "assistant", "content": ""}, "done": True, "done_reason": "stop", **ollama_timing})
                     self._send_bytes(HTTPStatus.OK, f"{c1}\n{c2}\n".encode("utf-8"), "application/x-ndjson")
                 elif path == "/api/generate":
-                    c1 = json.dumps({"model": model, "created_at": now_iso, "response": hint_msg, "done": False})
-                    c2 = json.dumps({"model": model, "created_at": now_iso, "response": "", "done": True, "done_reason": "stop"})
+                    c1 = json.dumps({"model": model, "created_at": now_iso, "response": reply_msg, "done": False})
+                    c2 = json.dumps({"model": model, "created_at": now_iso, "response": "", "done": True, "done_reason": "stop", **ollama_timing})
                     self._send_bytes(HTTPStatus.OK, f"{c1}\n{c2}\n".encode("utf-8"), "application/x-ndjson")
                 else:
                     cid = f"chatcmpl-{uuid.uuid4().hex[:12]}"
-                    c1 = json.dumps({"id": cid, "object": "chat.completion.chunk", "model": model, "choices": [{"index": 0, "delta": {"role": "assistant", "content": hint_msg}, "finish_reason": None}]})
-                    c2 = json.dumps({"id": cid, "object": "chat.completion.chunk", "model": model, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+                    c1 = json.dumps({"id": cid, "object": "chat.completion.chunk", "created": now_ts, "model": model, "choices": [{"index": 0, "delta": {"role": "assistant", "content": reply_msg}, "finish_reason": None}]})
+                    c2 = json.dumps({"id": cid, "object": "chat.completion.chunk", "created": now_ts, "model": model, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": openai_usage})
                     payload = f"data: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n\n".encode("utf-8")
                     self._send_bytes(HTTPStatus.OK, payload, "text/event-stream", {"Cache-Control": "no-cache"})
                 return
@@ -1899,30 +2123,34 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                 resp: dict[str, Any] = {
                     "model": model,
                     "created_at": now_iso,
-                    "message": {"role": "assistant", "content": hint_msg},
+                    "message": {"role": "assistant", "content": reply_msg},
                     "done": True,
                     "done_reason": "stop",
+                    **ollama_timing,
                 }
             elif path == "/api/generate":
                 resp = {
                     "model": model,
                     "created_at": now_iso,
-                    "response": hint_msg,
+                    "response": reply_msg,
                     "done": True,
                     "done_reason": "stop",
+                    **ollama_timing,
                 }
             else:
                 resp = {
                     "id": f"chatcmpl-{uuid.uuid4().hex[:12]}",
                     "object": "chat.completion",
+                    "created": now_ts,
                     "model": model,
                     "choices": [
                         {
                             "index": 0,
-                            "message": {"role": "assistant", "content": hint_msg},
+                            "message": {"role": "assistant", "content": reply_msg},
                             "finish_reason": "stop",
                         }
                     ],
+                    "usage": openai_usage,
                 }
             self._send_json(HTTPStatus.OK, resp)
             return
