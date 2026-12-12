@@ -1,13 +1,52 @@
+# Python bytecode & tooling caches
 __pycache__/
 *.py[cod]
 *$py.class
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
 .venv/
 venv/
+
+# AgentPot runtime logs, canary state & Logstash sincedb (prevent live IP/token leaks)
 *.log
+agentpot*.json
+agentpot*.json.*
+agentpot*.jsonl
+canary_state*.json
+canary_state*.json.*
+malicious_agents.txt
+.sincedb*
+agentpot-data/
+
+# Secrets, private keys & editor swap/backup files
 .env
 .env.*
+*.env
+.bw_session
+*.pem
+*.key
+*.p12
+*.pfx
+*.bak
+*.orig
+*~
+.*.swp
+.*.swo
+.*kate-swp
+
+# Local IDE & AI agent workspace configs (prevent real MCP/API token leaks)
+.cursor/
+.vscode/
+.claude/
+.gemini/
+.idea/
+
+# Local lab outputs & OS metadata
 lab/results/
 lab/iter*/ablation_results.json
 lab/iter*/ablation_comparison.json
 .DS_Store
+Thumbs.db
