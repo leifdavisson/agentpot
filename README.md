@@ -78,8 +78,6 @@ Structured telemetry is written as newline-delimited JSON (`JSONL`, rotated at `
 | `--log-file <path>` | `stdout` | Output path for rotated JSONL telemetry (`50 MiB`, `5` backups). |
 | `--state-file <path>` | *(unset)* | Optional restart-safe JSON state file (`AGENTPOT_STATE_FILE`; bounded `4096` entries, `24h` TTL, `0600` perms). |
 | `--healthcheck` | `false` | Probe local health endpoint and exit `0` (healthy) or `1` (unhealthy). |
-| `--disable-iter002-fixes` | **Off** | Compatibility rollback flag to disable session correlation and multi-signal logging (`AGENTPOT_ITER002_FIXES=0`). |
-| `--disable-iter003-honey-matrix` | **Off** | Compatibility rollback flag to disable extended synthetic credential tracking (`AGENTPOT_ITER003_HONEY_MATRIX=0`). |
 
 ### Environment Variables
 
@@ -87,8 +85,6 @@ Structured telemetry is written as newline-delimited JSON (`JSONL`, rotated at `
 |---|---|---|
 | `AGENTPOT_HEALTH_PORT` | `1–65535` *(unset)* | Explicit local TCP port probed by `--healthcheck` (fails fast if invalid; defaults to configured ports). |
 | `AGENTPOT_STATE_FILE` | *(unset)* | Path to restart-safe token state file (overridden by `--state-file`). |
-| `AGENTPOT_ITER002_FIXES` | `1` *(default on)* | Set to `0`, `false`, `no`, or `off` to disable session correlation features. |
-| `AGENTPOT_ITER003_HONEY_MATRIX` | `1` *(default on)* | Set to `0`, `false`, `no`, or `off` to disable extended synthetic credential surfaces. |
 | `TPOT_DATA_PATH` | `/data` | Host base path mounted by `docker/agentpot/docker-compose.yml` (`${TPOT_DATA_PATH:-/data}/agentpot/log`). |
 
 ---

@@ -1,0 +1,12 @@
+# License: GNU AGPLv3 (https://www.gnu.org/licenses/agpl-3.0.en.html)
+title = "AgentPot Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allowlist strictly bounded 8-hex synthetic AgentPot honey-tokens in unit tests, lab fixtures, and documentation examples"
+regexTarget = "secret"
+regexes = [
+  '''^(?:ops_stg_|stg_|dbg_|chroma_stg_|chroma-canary-|mcp_stg_|sk-ops-canary-|sk-proj-ops-|sk-ltm-|sk-ant-oat01-stg-|sk-codex-stg-)[0-9a-f]{8}$''',
+]

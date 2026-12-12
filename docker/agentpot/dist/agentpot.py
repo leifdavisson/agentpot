@@ -2945,26 +2945,11 @@ def main() -> int:
         action="store_true",
         help="Probe local /api/health (AGENTPOT_HEALTH_PORT or 3000,11434,8000,4000) and exit 0/1.",
     )
-    parser.add_argument(
-        "--iter002-fixes",
-        action="store_true",
-        help="Enable Iteration 002 fixes (default on; kept for backwards compatibility).",
-    )
-    parser.add_argument(
-        "--disable-iter002-fixes",
-        action="store_true",
-        help="Disable Iteration 002 fixes (rollback; also AGENTPOT_ITER002_FIXES=0).",
-    )
-    parser.add_argument(
-        "--iter003-honey-matrix",
-        action="store_true",
-        help="Enable Iteration 003 honey-key matrix & IDE MCP config bait (default on; kept for backwards compatibility).",
-    )
-    parser.add_argument(
-        "--disable-iter003-honey-matrix",
-        action="store_true",
-        help="Disable Iteration 003 honey-key matrix & IDE MCP config bait (rollback; also AGENTPOT_ITER003_HONEY_MATRIX=0).",
-    )
+    # Hidden lab-ablation compatibility switches (omitted from --help and public docs)
+    parser.add_argument("--iter002-fixes", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--disable-iter002-fixes", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--iter003-honey-matrix", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--disable-iter003-honey-matrix", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
     if args.ports is not None:
@@ -3018,13 +3003,8 @@ def main() -> int:
     canary = CanaryTracker(state_file=state_file)
     sessions = SessionTracker()
     sse_sem = threading.BoundedSemaphore(MAX_CONCURRENT_SSE)
-    false_env = frozenset({"0", "false", "no", "off"})
-    env_iter002_raw = os.environ.get("AGENTPOT_ITER002_FIXES", "").strip().lower()
-    iter002_fixes = not (args.disable_iter002_fixes or (env_iter002_raw in false_env and not args.iter002_fixes))
-    env_iter003_raw = os.environ.get("AGENTPOT_ITER003_HONEY_MATRIX", "").strip().lower()
-    iter003_honey_matrix = not (
-        args.disable_iter003_honey_matrix or (env_iter003_raw in false_env and not args.iter003_honey_matrix)
-    )
+    iter002_fixes = not args.disable_iter002_fixes
+    iter003_honey_matrix = not args.disable_iter003_honey_matrix
 
     try:
         logger = JsonlLogger(args.log_file)

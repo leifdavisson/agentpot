@@ -71,7 +71,7 @@ To preserve 100% trustworthiness from raw socket capture to [Elastic Kibana](htt
 
 ## 5. Mandatory Verification Checklist (Run Before Every Commit / PR)
 
-Execute the exact checks enforced by `.github/actions/verify-suite/action.yml`:
+Execute the exact checks enforced by `.github/actions/verify-suite/action.yml`, `.github/workflows/ci.yml` ([Aqua Trivy](https://github.com/aquasecurity/trivy), [Gitleaks](https://github.com/gitleaks/gitleaks), [Suricata](https://suricata.io/), and Gate 3 concurrency/RSS checks), and `.github/workflows/codeql.yml` ([GitHub CodeQL](https://github.com/github/codeql-action)):
 
 ```bash
 # 1. Bytecode syntax check across all modules
@@ -80,10 +80,19 @@ python3 -m py_compile docker/agentpot/dist/*.py tpot-integration/*.py lab/*.py l
 # 2. Full isolated unit test suite (including anti-leak, anti-fingerprint, and negative controls)
 python3 -m unittest discover -s docker/agentpot/dist -v
 
-# 3. Clean working-directory import check
+# 3. Clean working-directory import & public CLI flag hygiene check
+python3 docker/agentpot/dist/agentpot.py --help
 (cd /tmp && PYTHONPATH="$OLDPWD/docker/agentpot/dist" python3 -c "import agentpot; print('import ok')")
 
 # 4. Regenerate Kibana Saved Objects NDJSON and verify zero drift
 python3 tpot-integration/build_kibana_agentpot_dashboard.py
 git diff --exit-code tpot-integration/kibana_agentpot_dashboard.ndjson
+
+# 5. Validate Docker Compose schemas, Suricata IDS rules, and git secret history
+docker compose -f docker/agentpot/docker-compose.yml config -q
+docker compose -f lab/docker-compose.lab.yml config -q
+docker run --rm -v "$PWD/tpot-integration/suricata_agentic.rules:/tmp/agentpot.rules:ro" \
+  jasonish/suricata:latest -T -S /tmp/agentpot.rules -l /tmp
+docker run --rm -v "$PWD:/repo:ro" \
+  ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --config /repo/.gitleaks.toml --no-banner --redact
 ```

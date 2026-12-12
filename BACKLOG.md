@@ -45,7 +45,7 @@ This backlog tracks deferred features, decoy surfaces, and operational initiativ
 ## 7. Production Sidecar Canary Middleware Mode ([Nginx](https://nginx.org/) / [Caddy](https://caddyserver.com/) / [Traefik](https://traefik.io/))
 - **Status**: Deferred
 - **Scope**: Optional lightweight sidecar/reverse-proxy integration recipe allowing organizations to mount AgentPot's `/.env`, `/.cursor/mcp.json`, and `/internal/v2/*` canary traps alongside real web/API infrastructure via [Nginx](https://nginx.org/) `location` blocks, [Caddy](https://caddyserver.com/) `handle`, or [Traefik](https://traefik.io/) routers.
-- **Gate 2 / Activation Criteria**: Multi-day `hive` WAN soak confirming stability of the **default-on** Iteration 002/003 features (promoted in commit `2da10d6`, with `--disable-iter002-fixes` and `--disable-iter003-honey-matrix` rollback flags).
+- **Gate 2 / Activation Criteria**: Multi-day `hive` WAN soak confirming stability of the default-on honey-key matrix and session-isolation features.
 - **Safety Constraints**: Strict path isolation (canary routes only), zero interference with production auth headers, documented X-Forwarded-For trust boundary to prevent header spoofing.
 
 ## 8. Upstream `telekom-security/tpotce` PR & 7–14 Day WAN Soak Readiness

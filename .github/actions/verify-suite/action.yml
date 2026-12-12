@@ -1,6 +1,6 @@
 # License: GNU AGPLv3 (https://www.gnu.org/licenses/agpl-3.0.en.html)
-name: "AgentPot Python & Schema Verification Suite"
-description: "Set up Python and run AgentPot bytecode compilation, unit tests, clean-CWD import check, and Kibana NDJSON drift verification."
+name: "AgentPot Python, OPSEC & Schema Verification Suite"
+description: "Run AgentPot bytecode compilation, unit tests, clean-CWD import check, Kibana trust & drift validation, OPSEC hygiene gate, and internal Markdown link check."
 
 inputs:
   python-version:
@@ -12,7 +12,7 @@ runs:
   using: "composite"
   steps:
     - name: Set up Python ${{ inputs.python-version }}
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
       with:
         python-version: ${{ inputs.python-version }}
 
@@ -24,10 +24,105 @@ runs:
       shell: bash
       run: python3 -m unittest discover -s docker/agentpot/dist -v
 
-    - name: Verify clean-CWD module import
+    - name: Verify clean-CWD import, zero-pip policy & clean CLI --help
       shell: bash
-      run: cd /tmp && PYTHONPATH="$GITHUB_WORKSPACE/docker/agentpot/dist" python3 -c "import agentpot; print('import ok')"
+      run: |
+        set -euo pipefail
+        test ! -e requirements.txt && test ! -e pyproject.toml
+        help_out="$(python3 docker/agentpot/dist/agentpot.py --help)"
+        if echo "$help_out" | grep -qiE 'iter002|iter003'; then
+          echo "ERROR: legacy lab flags leaked into public --help output" >&2
+          exit 1
+        fi
+        (cd /tmp && PYTHONPATH="$GITHUB_WORKSPACE/docker/agentpot/dist" python3 -c "import agentpot; print('import ok')")
 
-    - name: Verify Kibana NDJSON dashboard has zero drift
+    - name: Verify Kibana NDJSON zero drift & trust invariants
       shell: bash
-      run: python3 tpot-integration/build_kibana_agentpot_dashboard.py && git diff --exit-code tpot-integration/kibana_agentpot_dashboard.ndjson
+      run: |
+        set -euo pipefail
+        python3 tpot-integration/build_kibana_agentpot_dashboard.py
+        git diff --exit-code tpot-integration/kibana_agentpot_dashboard.ndjson
+        python3 - << 'PYEOF'
+        import json
+        from pathlib import Path
+
+        raw = Path("tpot-integration/kibana_agentpot_dashboard.ndjson").read_text(encoding="utf-8").strip()
+        lines = [json.loads(line) for line in raw.splitlines() if line.strip()]
+        assert len(lines) == 1, f"Expected 1 dashboard object, got {len(lines)}"
+        dash = lines[0]
+        panels = json.loads(dash["attributes"]["panelsJSON"])
+        assert len(panels) >= 26, f"Expected >= 26 panels, got {len(panels)}"
+        assert "agentic_signal.keyword" not in raw, "Found singular agentic_signal.keyword; use plural agentic_signals.keyword"
+        ss = json.loads(dash["attributes"]["kibanaSavedObjectMeta"]["searchSourceJSON"])
+        q = ss["query"]["query"]
+        for octet in range(16, 32):
+            assert f"172.{octet}.*" in q, f"Missing RFC1918 172.{octet}.* exclusion in dashboard base query"
+        kpi = next(p for p in panels if p["panelIndex"] == "p-ag-signals")
+        kpi_q = kpi["embeddableConfig"]["attributes"]["state"]["query"]["query"]
+        assert "path_traversal_probe" not in kpi_q.split("and (", 1)[-1], "Headline KPI must not include commodity path_traversal_probe"
+        print(f"Kibana trust invariants verified ({len(panels)} panels).")
+        PYEOF
+
+    - name: Run OPSEC, AGPLv3 license & Markdown relative-link hygiene gate
+      shell: bash
+      run: |
+        set -euo pipefail
+        python3 - << 'PYEOF'
+        import re
+        import subprocess
+        from pathlib import Path
+
+        tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+
+        forbidden_files = re.compile(
+            r"(^|/)(agentpot.*\.jsonl?|canary_state.*\.json|\.sincedb.*|malicious_agents\.txt|\.env(\..*)?|\.bw_session|.*\.(pem|key|p12|pfx|bak))$"
+        )
+        bad_tracked = [f for f in tracked if forbidden_files.search(f)]
+        assert not bad_tracked, f"Forbidden runtime/secret file tracked in git: {bad_tracked}"
+
+        # Disallow RFC1918 private LAN IPs (except 127.0.0.* / 0.0.0.0), local home paths, file-scheme URLs, and real long API keys
+        private_ip_re = re.compile(r"\b(?:192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b")
+        home_or_file_re = re.compile(r"(?:" + "/home" + r"/[a-zA-Z0-9._-]+|file:" + r"///)")
+        real_secret_re = re.compile(
+            r"(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{32,}|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)"
+        )
+
+        violations = []
+        for rel in tracked:
+            p = Path(rel)
+            if not p.is_file() or p.suffix in (".png", ".jpg", ".gif", ".ico"):
+                continue
+            txt = p.read_text(encoding="utf-8", errors="ignore")
+            for label, rx in (("RFC1918-LAN-IP", private_ip_re), ("Local-Path/File-URL", home_or_file_re), ("Secret-Pattern", real_secret_re)):
+                m = rx.search(txt)
+                if m:
+                    violations.append(f"{rel}: {label} ({m.group(0)[:24]!r})")
+        assert not violations, "OPSEC hygiene violations:\n  " + "\n  ".join(violations)
+
+        for req_lic in (
+            "docker/agentpot/dist/agentpot.py",
+            "docker/agentpot/dist/test_agentpot.py",
+            "tpot-integration/build_kibana_agentpot_dashboard.py",
+            "README.md",
+            "AGENTS.md",
+            "HANDOFF.md",
+        ):
+            assert "AGPL" in Path(req_lic).read_text(encoding="utf-8"), f"Missing AGPLv3 license reference in {req_lic}"
+
+        # Offline Markdown relative-link check
+        md_link_re = re.compile(r"\[[^\]]+\]\(([^)#\s]+)(?:#[^)]*)?\)")
+        broken_links = []
+        for rel in tracked:
+            if not rel.endswith(".md"):
+                continue
+            md_path = Path(rel)
+            txt = md_path.read_text(encoding="utf-8")
+            for target in md_link_re.findall(txt):
+                if target.startswith(("http://", "https://", "mailto:")):
+                    continue
+                resolved = (md_path.parent / target).resolve()
+                if not resolved.exists():
+                    broken_links.append(f"{rel} -> {target}")
+        assert not broken_links, "Broken relative Markdown links:\n  " + "\n  ".join(broken_links)
+        print(f"OPSEC, license & Markdown link gate passed across {len(tracked)} tracked files.")
+        PYEOF

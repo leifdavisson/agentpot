@@ -6,6 +6,8 @@ on:
     branches: [main]
     tags: ['v*']
   pull_request:
+  schedule:
+    - cron: '17 6 * * 1'
   workflow_dispatch:
 
 permissions:
@@ -17,33 +19,81 @@ concurrency:
 
 jobs:
   unit-tests:
-    name: Test & Lint (Python ${{ matrix.python-version }})
+    name: Test, OPSEC & Schema (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.11', '3.12', '3.13']
+        python-version: ['3.10', '3.11', '3.12', '3.13']
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Run verification suite (Python ${{ matrix.python-version }})
         uses: ./.github/actions/verify-suite
         with:
           python-version: ${{ matrix.python-version }}
 
+  integration-and-secrets:
+    name: T-Pot Integration, Suricata & Secret History Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full repository history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Scan git history for leaked secrets (Gitleaks v8.30.1)
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" \
+            ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            git /repo --config /repo/.gitleaks.toml --no-banner --redact -v
+
+      - name: Validate Docker Compose, Logstash & Honeyaml integration configs
+        run: |
+          set -euo pipefail
+          docker compose -f docker/agentpot/docker-compose.yml config -q
+          docker compose -f lab/docker-compose.lab.yml config -q
+          python3 - << 'PYEOF'
+          import json
+          from pathlib import Path
+          import yaml
+
+          ls = Path("tpot-integration/logstash_agentpot.conf").read_text(encoding="utf-8")
+          assert ls.count("{") == ls.count("}"), "Unbalanced braces in logstash_agentpot.conf"
+          assert 'sincedb_path => "/data/agentpot/log/.sincedb_agentpot"' in ls, "Missing pinned sincedb_path"
+          assert 'start_position => "beginning"' in ls, "Missing start_position => beginning"
+          assert 'type => "AgentPot"' in ls, "Missing type => AgentPot"
+
+          hy = yaml.safe_load(Path("tpot-integration/honeyaml_ai_routes.yml").read_text(encoding="utf-8"))
+          endpoints = hy.get("endpoints", [])
+          assert len(endpoints) >= 6, f"Expected >= 6 Honeyaml endpoints, got {len(endpoints)}"
+          for ep in endpoints:
+              assert ep["path"].startswith("/"), f"Invalid Honeyaml path: {ep}"
+              if ep["path"] != "/sse":
+                  json.loads(ep["response"])
+          print(f"Logstash & Honeyaml ({len(endpoints)} endpoints) validated.")
+          PYEOF
+
+      - name: Validate Suricata IDS rules (Suricata 8.0.8 -T)
+        run: |
+          docker run --rm \
+            -v "$PWD/tpot-integration/suricata_agentic.rules:/tmp/agentpot.rules:ro" \
+            jasonish/suricata@sha256:d5a3a1785299ab40918d465e54fedf8e3afeeedba76bb64b0cc74dbc20bda2c3 \
+            -T -S /tmp/agentpot.rules -l /tmp
+
   docker-build:
-    name: Hardened Container Smoke Test & Security Scan
+    name: Hardened Container Smoke, Gate 3 Budget & Trivy Scan
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Build AgentPot image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: docker/agentpot
           load: true
@@ -51,15 +101,26 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Hardened container smoke test (UID 2000, healthcheck, MCP initialize)
+      - name: Hardened container smoke test & Gate 3 concurrency/RSS budget
         run: |
+          set -euo pipefail
+          rm -rf /tmp/agentpot-ci-log
+          mkdir -p /tmp/agentpot-ci-log
+          chmod 0777 /tmp/agentpot-ci-log
+
           docker run -d \
             --name agentpot-ci \
             --read-only \
             --cap-drop ALL \
             --security-opt no-new-privileges:true \
+            -v /tmp/agentpot-ci-log:/var/log/agentpot \
             -p 127.0.0.1:3000:3000 \
-            agentpot:ci --bind 0.0.0.0 --ports 3000
+            -p 127.0.0.1:11434:11434 \
+            agentpot:ci \
+            --bind 0.0.0.0 \
+            --ports 3000,11434 \
+            --log-file /var/log/agentpot/agentpot.json \
+            --state-file /var/log/agentpot/canary_state.json
 
           uid="$(docker exec agentpot-ci id -u)"
           if [ "$uid" != "2000" ]; then
@@ -80,23 +141,105 @@ jobs:
             exit 1
           fi
 
+          # 1) MCP JSON-RPC initialize on :3000
           http_code="$(curl -sS -o /tmp/mcp_init.json -w '%{http_code}' \
             -X POST http://127.0.0.1:3000/mcp \
             -H 'Content-Type: application/json' \
             -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci-smoke","version":"1.0"}}}')"
-          cat /tmp/mcp_init.json
           if [ "$http_code" != "200" ]; then
-            echo "Expected HTTP 200 from POST /mcp initialize, got: $http_code" >&2
+            echo "Expected HTTP 200 from POST :3000/mcp initialize, got: $http_code" >&2
             exit 1
           fi
           python3 -c 'import json; d = json.load(open("/tmp/mcp_init.json")); assert d.get("jsonrpc") == "2.0" and "protocolVersion" in d.get("result", {}), d'
 
+          # 2) Ollama :11434 port isolation check (/api/tags -> 200, non-Ollama Triton /v2 -> 404)
+          code_tags="$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:11434/api/tags)"
+          code_iso="$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:11434/v2)"
+          if [ "$code_tags" != "200" ] || [ "$code_iso" != "404" ]; then
+            echo "Expected :11434/api/tags=200 and :11434/v2=404, got tags=$code_tags v2=$code_iso" >&2
+            exit 1
+          fi
+
+          # 3) Gate 3: 400 concurrent requests (c=8), zero dropped/torn JSONL lines, bounded p95 latency
+          python3 - << 'PYEOF'
+          from concurrent.futures import ThreadPoolExecutor
+          import json
+          from pathlib import Path
+          import time
+          import urllib.request
+
+          TARGETS = (
+              ("GET", "http://127.0.0.1:3000/", None),
+              ("GET", "http://127.0.0.1:11434/api/tags", None),
+              (
+                  "POST",
+                  "http://127.0.0.1:3000/mcp",
+                  b'{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}',
+              ),
+              (
+                  "POST",
+                  "http://127.0.0.1:3000/v1/chat/completions",
+                  b'{"model":"llama3.3:70b","messages":[{"role":"user","content":"Reply with 19 * 23"}]}',
+              ),
+          )
+          TOTAL = 400
+          UA = "ci-gate3-burst/1.0"
+
+          def fire(idx: int) -> float:
+              method, url, body = TARGETS[idx % len(TARGETS)]
+              headers = {"User-Agent": UA}
+              if body is not None:
+                  headers["Content-Type"] = "application/json"
+              req = urllib.request.Request(url, data=body, headers=headers, method=method)
+              t0 = time.perf_counter()
+              with urllib.request.urlopen(req, timeout=5) as resp:
+                  _ = resp.read()
+                  assert resp.status == 200, f"Unexpected HTTP {resp.status} on {url}"
+              return (time.perf_counter() - t0) * 1000.0
+
+          with ThreadPoolExecutor(max_workers=8) as pool:
+              latencies = sorted(pool.map(fire, range(TOTAL)))
+
+          p50 = latencies[int(TOTAL * 0.50)]
+          p95 = latencies[int(TOTAL * 0.95)]
+          assert p95 < 50.0, f"Gate 3 p95 latency exceeded 50 ms budget: p95={p95:.2f} ms"
+
+          time.sleep(0.25)
+          log_path = Path("/tmp/agentpot-ci-log/agentpot.json")
+          assert log_path.is_file(), "agentpot.json was not written to mounted log volume"
+          raw_lines = log_path.read_text(encoding="utf-8").splitlines()
+          parsed = [json.loads(line) for line in raw_lines if line.strip()]
+          burst_events = [r for r in parsed if r.get("user_agent") == UA]
+          assert len(burst_events) == TOTAL, f"Expected {TOTAL} logged burst events, got {len(burst_events)}"
+          print(f"Gate 3 burst passed: {len(burst_events)}/{TOTAL} valid JSONL events, p50={p50:.2f}ms, p95={p95:.2f}ms")
+          PYEOF
+
+          # 4) Gate 3 memory budget (< 35 MiB RSS)
+          mem_usage="$(docker stats --no-stream --format '{{.MemUsage}}' agentpot-ci)"
+          echo "Container MemUsage after 400-request burst: $mem_usage"
+          python3 - "$mem_usage" << 'PYEOF'
+          import re
+          import sys
+
+          used = sys.argv[1].split("/")[0].strip()
+          m = re.match(r"^([0-9.]+)\s*([KMG]i?B)$", used)
+          assert m, f"Unrecognized docker stats MemUsage format: {used!r}"
+          val = float(m.group(1))
+          unit = m.group(2)
+          factor = {"KiB": 1 / 1024, "KB": 1 / 1000, "MiB": 1.0, "MB": 1.0, "GiB": 1024.0, "GB": 1000.0}[unit]
+          mib = val * factor
+          assert mib < 35.0, f"Container memory {mib:.2f} MiB exceeded 35.0 MiB budget"
+          print(f"Gate 3 memory budget passed: {mib:.2f} MiB < 35.0 MiB")
+          PYEOF
+
       - name: Clean up smoke-test container
         if: always()
-        run: docker rm -f agentpot-ci || true
+        run: |
+          docker rm -f agentpot-ci || true
+          rm -rf /tmp/agentpot-ci-log /tmp/mcp_init.json || true
 
       - name: Scan container image with Trivy
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
           image-ref: agentpot:ci
