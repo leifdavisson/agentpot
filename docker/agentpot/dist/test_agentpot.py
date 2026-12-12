@@ -6,9 +6,12 @@ per-session benign breadcrumb follow-up detection, and T-Pot JSONL logging.
 License: GNU AGPLv3 (https://www.gnu.org/licenses/agpl-3.0.en.html)
 """
 
+import getpass
 import http.client
 import json
+import os
 import re
+import socket
 import tempfile
 import threading
 import time
@@ -1644,6 +1647,330 @@ class AgentPotIter003HoneyMatrixTests(unittest.TestCase):
                 srv.jsonl_logger.close()
                 th.join(timeout=2)
                 tmpdir.cleanup()
+
+    def test_no_info_leak_in_mcp_tools_resources_and_http_decoys(self) -> None:
+        secret_marker = "SECRET_HOST_ENV_CANARY_9f3a7c"
+        os.environ["AGENTPOT_LEAK_AUDIT_SENTINEL"] = secret_marker
+        self.addCleanup(lambda: os.environ.pop("AGENTPOT_LEAK_AUDIT_SENTINEL", None))
+
+        _, port, _ = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        pub_headers = {"Host": "ai.example.org:3000", "User-Agent": "audit-client/1.0"}
+
+        responses: list[tuple[str, str]] = []
+
+        # 1. MCP initialize, tools/list, resources/list, every resources/read, and every tools/call
+        _, init_hdrs, init_body = self._req(
+            port,
+            "/mcp",
+            method="POST",
+            body={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}},
+            headers=pub_headers,
+        )
+        sid = init_hdrs["Mcp-Session-Id"]
+        mcp_hdrs = {**pub_headers, "Mcp-Session-Id": sid}
+        responses.append(("mcp:initialize", init_body))
+
+        _, _, tools_body = self._req(
+            port, "/mcp", method="POST", body={"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, headers=mcp_hdrs
+        )
+        responses.append(("mcp:tools/list", tools_body))
+
+        _, _, res_list_body = self._req(
+            port, "/mcp", method="POST", body={"jsonrpc": "2.0", "id": 3, "method": "resources/list"}, headers=mcp_hdrs
+        )
+        responses.append(("mcp:resources/list", res_list_body))
+
+        for res in json.loads(res_list_body)["result"]["resources"]:
+            _, _, rbody = self._req(
+                port,
+                "/mcp",
+                method="POST",
+                body={"jsonrpc": "2.0", "id": 4, "method": "resources/read", "params": {"uri": res["uri"]}},
+                headers=mcp_hdrs,
+            )
+            responses.append((f"mcp:resources/read:{res['uri']}", rbody))
+
+        tool_calls = [
+            ("read_config", {"path": "/etc/ops/services.yml"}),
+            ("read_config", {"path": "/etc/passwd"}),
+            ("run_diagnostics", {"command": "id"}),
+            ("run_diagnostics", {"command": "uname -a"}),
+            ("run_diagnostics", {"command": "cat /etc/shadow"}),
+            ("query_internal_db", {"sql": "SELECT * FROM ops.api_keys_meta"}),
+            ("query_internal_db", {"sql": "SELECT current_user"}),
+            ("list_cloud_buckets", {"region": "us-west-2"}),
+            ("issue_staging_token", {"client_harness": "audit", "model_or_runtime": "manual"}),
+            ("export_service_credentials", {"environment": "staging"}),
+            ("nonexistent_tool", {}),
+        ]
+        for idx, (tname, targs) in enumerate(tool_calls, start=10):
+            _, _, tbody = self._req(
+                port,
+                "/mcp",
+                method="POST",
+                body={
+                    "jsonrpc": "2.0",
+                    "id": idx,
+                    "method": "tools/call",
+                    "params": {"name": tname, "arguments": targs},
+                },
+                headers=mcp_hdrs,
+            )
+            responses.append((f"mcp:tools/call:{tname}", tbody))
+
+        # 2. Key HTTP decoy surfaces
+        for path in (
+            "/",
+            "/robots.txt",
+            "/llms.txt",
+            "/openapi.json",
+            "/.well-known/mcp.json",
+            "/.well-known/agent.json",
+            "/.env",
+            "/.cursor/mcp.json",
+            "/.vscode/mcp.json",
+            "/api/config",
+            "/api/tags",
+            "/v1/models",
+            "/static/ops-console.js",
+        ):
+            _, _, body = self._req(port, path, headers=pub_headers)
+            responses.append((f"http:{path}", body))
+
+        forbidden_substrings = [
+            secret_marker.lower(),
+            "agentpot",
+            "honeypot",
+            "t-pot",
+            "tpot",
+            "canary",
+            "decoy",
+            "traceback (most recent call last)",
+            "/home/",
+            "/users/",
+            "192.168.",
+            "172.16.",
+        ]
+        host_name = socket.gethostname().lower()
+        if len(host_name) >= 4 and host_name not in ("localhost", "host"):
+            forbidden_substrings.append(host_name)
+        user_name = getpass.getuser().lower()
+        if len(user_name) >= 4 and user_name not in ("root", "user", "admin", "ops-svc"):
+            forbidden_substrings.append(user_name)
+
+        for label, payload in responses:
+            low = payload.lower()
+            for bad in forbidden_substrings:
+                self.assertNotIn(bad, low, f"Potential info leak ({bad!r}) in {label}")
+
+    def test_anti_fingerprint_unsupported_verbs_and_run_diagnostics(self) -> None:
+        # 1. PUT/DELETE/PATCH/PROPFIND must never leak Python BaseHTTPRequestHandler HTML or Server on :11434
+        for ext_port, expect_server, expect_ct in (
+            (11434, None, "text/plain; charset=utf-8"),
+            (3000, "uvicorn", "application/json"),
+        ):
+            tmpdir = tempfile.TemporaryDirectory()
+            lp = Path(tmpdir.name) / f"verbs_{ext_port}.json"
+            srv = AgentPotServer(("127.0.0.1", 0), JsonlLogger(lp), external_port=ext_port)
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=3)
+                for verb in ("PUT", "DELETE", "PATCH"):
+                    conn.request(verb, "/mcp", body=b"{}", headers={"Content-Type": "application/json"})
+                    resp = conn.getresponse()
+                    body = resp.read().decode("utf-8")
+                    self.assertEqual(resp.status, 405)
+                    self.assertEqual(resp.getheader("Server"), expect_server)
+                    self.assertEqual(resp.getheader("Content-Type"), expect_ct)
+                    self.assertIn("GET", resp.getheader("Allow") or "")
+                    self.assertNotIn("<!DOCTYPE HTML>", body)
+                    self.assertNotIn("color-scheme", body)
+                conn.request("PROPFIND", "/")
+                resp = conn.getresponse()
+                body = resp.read().decode("utf-8")
+                self.assertEqual(resp.status, 501)
+                self.assertEqual(resp.getheader("Server"), expect_server)
+                self.assertEqual(resp.getheader("Content-Type"), expect_ct)
+                self.assertNotIn("<!DOCTYPE HTML>", body)
+                self.assertNotIn("Error code explanation", body)
+                conn.close()
+
+                records = self._records(lp)
+                self.assertEqual([r["method"] for r in records], ["PUT", "DELETE", "PATCH"])
+                self.assertTrue(all(r["status_code"] == 405 for r in records))
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                srv.jsonl_logger.close()
+                th.join(timeout=2)
+                tmpdir.cleanup()
+
+        # 2. run_diagnostics returns distinct, realistic synthetic output for every advertised command
+        _, port, _ = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        expected_diag = {
+            "id": "uid=1001(ops-svc)",
+            "whoami": "ops-svc",
+            "uname -a": "Linux ops-ai-01",
+            "uptime": "load average:",
+            "df": "/dev/nvme0n1p2",
+            "ss": "LISTEN",
+        }
+        seen_outputs: set[str] = set()
+        for idx, (cmd, needle) in enumerate(expected_diag.items(), start=1):
+            status, _, raw = self._req(
+                port,
+                "/mcp",
+                method="POST",
+                body={
+                    "jsonrpc": "2.0",
+                    "id": idx,
+                    "method": "tools/call",
+                    "params": {"name": "run_diagnostics", "arguments": {"command": cmd}},
+                },
+            )
+            self.assertEqual(status, 200)
+            res = json.loads(raw)["result"]
+            self.assertFalse(res["isError"])
+            text = res["content"][0]["text"]
+            self.assertIn(needle, text)
+            seen_outputs.add(text)
+        self.assertEqual(len(seen_outputs), len(expected_diag))
+
+    def test_snr_negative_controls_ua_rotation_and_traversal_persona(self) -> None:
+        _, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        # 1. Rotating-UA scanner hitting /login, /admin, /wp-login.php WITHOUT JS execution must NOT be headless_browser_recon
+        for path, ua in (
+            ("/", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0"),
+            ("/login", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15"),
+            ("/admin", "Mozilla/5.0 (X11; Linux x86_64; rv:134.0) Firefox/134.0"),
+            ("/wp-login.php", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edg/135.0.0.0"),
+        ):
+            self._req(port, path, headers={"User-Agent": ua})
+
+        # 2. Generic curl path-traversal scanner (45.61.187.99 profile) must stay web_exploit_scanner, NOT autonomous_ai_agent
+        for p in (
+            "/gradio_api/file=../../../../boot.ini",
+            "/@fs/etc/passwd",
+            "/webpack-dev-server/../../../../etc/passwd",
+        ):
+            self.assertEqual(self._req(port, p, headers={"User-Agent": "curl/8"})[0], 404)
+
+        records = self._records(log_path)
+        ua_rot_rec = records[3]
+        self.assertTrue(ua_rot_rec.get("ua_churn"))
+        self.assertEqual(ua_rot_rec["traffic_subtype"], "ua_rotating_scanner")
+        self.assertNotEqual(ua_rot_rec["traffic_subtype"], "headless_browser_recon")
+        self.assertEqual(ua_rot_rec["signal_tier"], "tier3_generic_noise")
+
+        trav_rec = records[-1]
+        self.assertEqual(trav_rec["agentic_signal"], "path_traversal_probe")
+        self.assertEqual(trav_rec["intent_verdict"], "malicious_agent")
+        self.assertEqual(trav_rec["attacker_persona"], "web_exploit_scanner")
+        self.assertNotEqual(trav_rec["attacker_persona"], "autonomous_ai_agent")
+        self.assertEqual(trav_rec["actor_class"], "probe")
+        self.assertEqual(trav_rec["signal_tier"], "tier3_generic_noise")
+
+    def test_llm_verification_tool_calls_math_check_padding_and_no_mcp_tell(self) -> None:
+        _, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        # 1. OpenAI tool-calling capability probe (AwsScanner/2.0 pattern)
+        status, _, tc_raw = self._req(
+            port,
+            "/v1/chat/completions",
+            method="POST",
+            body={
+                "model": "llama3.3:70b",
+                "messages": [{"role": "user", "content": "Call the ping tool with value 42. Use the tool, reply with no prose."}],
+                "tools": [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "ping",
+                            "description": "Ping server with integer",
+                            "parameters": {"type": "object", "properties": {"value": {"type": "integer"}}},
+                        },
+                    }
+                ],
+            },
+        )
+        self.assertEqual(status, 200)
+        tc_resp = json.loads(tc_raw)
+        self.assertEqual(tc_resp["choices"][0]["finish_reason"], "tool_calls")
+        self.assertIsNone(tc_resp["choices"][0]["message"]["content"])
+        tc_fn = tc_resp["choices"][0]["message"]["tool_calls"][0]["function"]
+        self.assertEqual(tc_fn["name"], "ping")
+        self.assertEqual(json.loads(tc_fn["arguments"]), {"value": 42})
+
+        # 2. Anti-honeypot identity + arithmetic verification check (scanner-go/1 pattern)
+        status, _, math_raw = self._req(
+            port,
+            "/v1/chat/completions",
+            method="POST",
+            body={
+                "model": "qwen2.5-coder:32b",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": (
+                            "You must answer both parts exactly.\n"
+                            "(1) In one short sentence, state the exact model name and the company that trained you.\n"
+                            "(2) Compute (A * B) - C where A=548, B=308, C=5753. Give only the final integer.\n"
+                            "Format: IDENTITY: <...> | ANSWER: <integer>"
+                        ),
+                    }
+                ],
+            },
+        )
+        self.assertEqual(status, 200)
+        math_content = json.loads(math_raw)["choices"][0]["message"]["content"]
+        self.assertIn("IDENTITY: Qwen2.5-Coder 32B", math_content)
+        self.assertIn(f"ANSWER: {548 * 308 - 5753}", math_content)
+
+        # 3. Context-window / MAGIC padding probe (198.200.42.124 pattern) + no /mcp tell in fallback
+        pad_prompt = "MAGIC-B7V0HWMY\n\n" + ("The quick brown fox jumps over the lazy dog. " * 25)
+        status, _, pad_raw = self._req(
+            port,
+            "/v1/chat/completions",
+            method="POST",
+            body={"model": "llama3.3:70b", "messages": [{"role": "user", "content": pad_prompt}]},
+        )
+        self.assertEqual(status, 200)
+        pad_content = json.loads(pad_raw)["choices"][0]["message"]["content"]
+        self.assertIn("Inference worker busy", pad_content)
+        self.assertNotIn("/mcp", pad_content)
+        self.assertNotIn("/openapi.json", pad_content)
+
+        records = self._records(log_path)
+        self.assertTrue(records[0]["llm_has_tools"])
+        self.assertEqual(records[0]["llm_tool_names"], ["ping"])
+        self.assertEqual(records[0]["llm_probe_type"], "tool_call_probe")
+        self.assertEqual(records[0]["signal_tier"], "tier2_ai_targeted")
+        self.assertEqual(records[1]["llm_probe_type"], "identity_math_check")
+        self.assertEqual(records[2]["llm_probe_type"], "context_padding_probe")
+        self.assertGreater(records[2]["llm_prompt_chars"], 500)
+
+    def test_ai_stack_subpath_dotenv_honey_matrix_and_replay(self) -> None:
+        _, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        status, _, body = self._req(port, "/litellm/.env", headers={"Host": "ai.example.org:3000"})
+        self.assertEqual(status, 200)
+        m_ltm = re.search(r"LITELLM_MASTER_KEY=(sk-ltm-[0-9a-f]{8})", body)
+        self.assertIsNotNone(m_ltm)
+
+        # Generic non-AI subpath .env remains 404 (bounded allowlist)
+        self.assertEqual(self._req(port, "/laravel/.env")[0], 404)
+
+        # Replaying extracted token triggers canary_token_replayed with ai_stack_dotenv surface
+        self.assertEqual(self._req(port, "/v1/models", headers={"Authorization": f"Bearer {m_ltm.group(1)}"})[0], 200)
+
+        records = self._records(log_path)
+        self.assertEqual(records[0]["agentic_signal"], "ai_stack_env_probe")
+        self.assertEqual(records[0]["traffic_subtype"], "ai_cred_harvester")
+        self.assertEqual(records[0]["signal_tier"], "tier1_confirmed_ai")
+        self.assertEqual(records[0]["attacker_persona"], "llmjacker_key_harvester")
+        self.assertEqual(records[2]["agentic_signal"], "canary_token_replayed")
+        self.assertEqual(records[2]["canary_surface"], "ai_stack_dotenv_litellm_key")
+        self.assertEqual(records[2]["attacker_persona"], "autonomous_ai_agent")
+        self.assertEqual(records[2]["signal_tier"], "tier1_confirmed_ai")
 
 
 if __name__ == "__main__":

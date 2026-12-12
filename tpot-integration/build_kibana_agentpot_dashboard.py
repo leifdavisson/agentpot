@@ -11,7 +11,48 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 OUT_FILE = ROOT / "kibana_agentpot_dashboard.ndjson"
-AGENTPOT_BASE_QUERY = 'type.keyword: "AgentPot" and not src_ip.keyword: (127.* or 192.168.* or 10.* or 172.16.*)'
+NON_RFC1918_KQL = (
+    "not src_ip.keyword: ("
+    "10.* or "
+    "172.16.* or 172.17.* or 172.18.* or 172.19.* or "
+    "172.20.* or 172.21.* or 172.22.* or 172.23.* or "
+    "172.24.* or 172.25.* or 172.26.* or 172.27.* or "
+    "172.28.* or 172.29.* or 172.30.* or 172.31.* or "
+    "192.168.* or "
+    "127.* or 169.254.* or "
+    '"::1" or fe80:* or fc* or fd*'
+    ")"
+)
+AGENTPOT_BASE_QUERY = f'type.keyword: "AgentPot" and {NON_RFC1918_KQL}'
+
+NON_RFC1918_DASHBOARD_FILTER = {
+    "meta": {
+        "alias": "Exclude RFC1918 / Loopback",
+        "disabled": False,
+        "indexRefName": "kibanaSavedObjectMeta.searchSourceJSON.filter[0].meta.index",
+        "negate": True,
+        "type": "custom",
+    },
+    "query": {
+        "bool": {
+            "should": [
+                {"prefix": {"src_ip.keyword": p}}
+                for p in (
+                    "10.",
+                    *(f"172.{octet}." for octet in range(16, 32)),
+                    "192.168.",
+                    "127.",
+                    "169.254.",
+                    "fe80:",
+                    "fc",
+                    "fd",
+                )
+            ]
+            + [{"term": {"src_ip.keyword": "::1"}}],
+            "minimum_should_match": 1,
+        }
+    },
+}
 
 
 def _wrap_panel(
@@ -512,7 +553,7 @@ def build_agentpot_dashboard() -> dict:
             "traffic_subtype.keyword",
             "Events",
             size=10,
-            description="Orthogonal behavioral breakdown separating ai_inference_hijacker, ai_cred_harvester, exploit_probe, headless_browser_recon, mcp_or_api_discoverer, wordlist_vuln_scanner, asm_or_internet_survey, and banner_grabber.",
+            description="Orthogonal behavioral breakdown separating ai_inference_hijacker, ai_cred_harvester, exploit_probe, headless_browser_recon, ua_rotating_scanner, mcp_or_api_discoverer, wordlist_vuln_scanner, asm_or_internet_survey, and banner_grabber.",
         ),
         hbar_panel(
             "p-ag-llm-models",
@@ -533,8 +574,29 @@ def build_agentpot_dashboard() -> dict:
             "traffic_subtype.keyword",
             "Hits",
             size=10,
-            query="agentic_signals.keyword: (ai_cred_traversal_probe or catalog_to_inference_chained or path_traversal_probe) or js_runtime_executed: true",
-            description="High-confidence Iteration 005 captures: .claude/.credentials.json & .codex/auth.json traversals, dynamic /api/tags -> inference chaining, and headless browser JS executions.",
+            query="agentic_signals.keyword: (ai_cred_traversal_probe or ai_stack_env_probe or catalog_to_inference_chained or path_traversal_probe) or js_runtime_executed: true",
+            description="High-confidence captures: .claude/.credentials.json & AI-stack .env probes, dynamic /api/tags -> inference chaining, and confirmed headless JS execution.",
+        ),
+        hbar_panel(
+            "p-ag-signal-tier",
+            "Signal-to-Noise Triage Tier",
+            {"x": 0, "y": 121, "w": 24, "h": 14},
+            "Signal Tier",
+            "signal_tier.keyword",
+            "Events",
+            size=6,
+            description="Normalized SNR triage tier: tier1_confirmed_ai (confirmed agentic/canary/MCP/AI-cred traps), tier2_ai_targeted (AI/LLM/MCP endpoints), and tier3_generic_noise (web scanner background radiation).",
+        ),
+        hbar_panel(
+            "p-ag-llm-probes",
+            "LLM Verification & Probe Types",
+            {"x": 24, "y": 121, "w": 24, "h": 14},
+            "LLM Probe Type",
+            "llm_probe_type.keyword",
+            "Requests",
+            size=8,
+            query="llm_probe_type: *",
+            description="Structured classification of LLM inference probes: tool_call_probe (OpenAI tools/function-calling checks), identity_math_check (anti-honeypot arithmetic/identity challenges), context_padding_probe, liveness_ping, and substantive_prompt.",
         ),
     ]
 
@@ -556,10 +618,10 @@ def build_agentpot_dashboard() -> dict:
                 "searchSourceJSON": json.dumps(
                     {
                         "query": {
-                            "query": 'type.keyword: "AgentPot" and not src_ip.keyword: (127.* or 192.168.* or 10.* or 172.16.*)',
+                            "query": AGENTPOT_BASE_QUERY,
                             "language": "kuery",
                         },
-                        "filter": [],
+                        "filter": [NON_RFC1918_DASHBOARD_FILTER],
                     }
                 )
             },
@@ -568,7 +630,14 @@ def build_agentpot_dashboard() -> dict:
         },
         "coreMigrationVersion": "8.8.0",
         "id": "agentpot-ai-mcp-honeypot",
-        "references": [r for _, r in specs],
+        "references": [r for _, r in specs]
+        + [
+            {
+                "id": "logstash-*",
+                "name": "kibanaSavedObjectMeta.searchSourceJSON.filter[0].meta.index",
+                "type": "index-pattern",
+            }
+        ],
         "type": "dashboard",
         "typeMigrationVersion": "10.3.0",
     }
