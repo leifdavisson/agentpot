@@ -43,8 +43,16 @@ runs:
         python3 tpot-integration/build_kibana_agentpot_dashboard.py
         git diff --exit-code tpot-integration/kibana_agentpot_dashboard.ndjson
         python3 - << 'PYEOF'
+        import importlib.util
         import json
         from pathlib import Path
+
+        spec = importlib.util.spec_from_file_location(
+            "build_kibana_agentpot_dashboard",
+            Path("tpot-integration/build_kibana_agentpot_dashboard.py"),
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
 
         raw = Path("tpot-integration/kibana_agentpot_dashboard.ndjson").read_text(encoding="utf-8").strip()
         lines = [json.loads(line) for line in raw.splitlines() if line.strip()]
@@ -55,12 +63,16 @@ runs:
         assert "agentic_signal.keyword" not in raw, "Found singular agentic_signal.keyword; use plural agentic_signals.keyword"
         ss = json.loads(dash["attributes"]["kibanaSavedObjectMeta"]["searchSourceJSON"])
         q = ss["query"]["query"]
+        mod.validate_kql_expression(q)
+        assert r"fe80\:*" in q, "IPv6 link-local KQL wildcard must escape colon as fe80\\:*"
         for octet in range(16, 32):
             assert f"172.{octet}.*" in q, f"Missing RFC1918 172.{octet}.* exclusion in dashboard base query"
+        for panel in panels:
+            mod.validate_kql_expression(panel["embeddableConfig"]["attributes"]["state"]["query"]["query"])
         kpi = next(p for p in panels if p["panelIndex"] == "p-ag-signals")
         kpi_q = kpi["embeddableConfig"]["attributes"]["state"]["query"]["query"]
         assert "path_traversal_probe" not in kpi_q.split("and (", 1)[-1], "Headline KPI must not include commodity path_traversal_probe"
-        print(f"Kibana trust invariants verified ({len(panels)} panels).")
+        print(f"Kibana trust & KQL grammar invariants verified ({len(panels)} panels).")
         PYEOF
 
     - name: Run OPSEC, AGPLv3 license & Markdown relative-link hygiene gate

@@ -20,7 +20,7 @@ NON_RFC1918_KQL = (
     "172.28.* or 172.29.* or 172.30.* or 172.31.* or "
     "192.168.* or "
     "127.* or 169.254.* or "
-    '"::1" or fe80:* or fc* or fd*'
+    r'"::1" or fe80\:* or fc* or fd*'
     ")"
 )
 AGENTPOT_BASE_QUERY = f'type.keyword: "AgentPot" and {NON_RFC1918_KQL}'
@@ -55,6 +55,155 @@ NON_RFC1918_DASHBOARD_FILTER = {
 }
 
 
+def validate_kql_expression(expr: str) -> None:
+    """Validate Kibana KQL grammar (catching unescaped ':', unbalanced parens, or unclosed quotes)."""
+    if not expr or not expr.strip():
+        raise ValueError("Empty KQL expression")
+
+    tokens: list[tuple[str, str]] = []
+    i = 0
+    n = len(expr)
+    while i < n:
+        ch = expr[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if ch == '"':
+            i += 1
+            buf: list[str] = []
+            closed = False
+            while i < n:
+                if expr[i] == "\\":
+                    if i + 1 >= n:
+                        raise ValueError(f"Trailing backslash inside quoted string in KQL: {expr!r}")
+                    buf.append(expr[i : i + 2])
+                    i += 2
+                elif expr[i] == '"':
+                    i += 1
+                    closed = True
+                    break
+                else:
+                    buf.append(expr[i])
+                    i += 1
+            if not closed:
+                raise ValueError(f"Unclosed double quote in KQL: {expr!r}")
+            tokens.append(("QUOTED", "".join(buf)))
+            continue
+        if ch == "(":
+            tokens.append(("LPAREN", "("))
+            i += 1
+            continue
+        if ch == ")":
+            tokens.append(("RPAREN", ")"))
+            i += 1
+            continue
+        if expr[i : i + 2] in (">=", "<="):
+            tokens.append(("OP", expr[i : i + 2]))
+            i += 2
+            continue
+        if ch in (":", ">", "<"):
+            tokens.append(("OP", ch))
+            i += 1
+            continue
+
+        start = i
+        while i < n and (not expr[i].isspace()) and expr[i] not in '():<>"':
+            if expr[i] == "\\":
+                if i + 1 >= n:
+                    raise ValueError(f"Trailing escape backslash in KQL: {expr!r}")
+                i += 2
+            else:
+                i += 1
+        raw = expr[start:i]
+        if not raw:
+            raise ValueError(f"Unexpected character {expr[i]!r} at offset {i} in KQL: {expr!r}")
+        low = raw.lower()
+        if low == "not":
+            tokens.append(("NOT", low))
+        elif low in ("and", "or"):
+            tokens.append(("BOOL", low))
+        else:
+            tokens.append(("LITERAL", raw))
+
+    pos = 0
+
+    def peek() -> tuple[str, str] | None:
+        return tokens[pos] if pos < len(tokens) else None
+
+    def consume(expected_kind: str | None = None) -> tuple[str, str]:
+        nonlocal pos
+        tok = peek()
+        if tok is None:
+            raise ValueError(f"Unexpected end of KQL expression: {expr!r}")
+        if expected_kind is not None and tok[0] != expected_kind:
+            raise ValueError(f"KQL syntax error: expected {expected_kind}, got {tok!r} in {expr!r}")
+        pos += 1
+        return tok
+
+    def parse_value_expr() -> None:
+        parse_value_term()
+        while (tok := peek()) is not None and tok[0] == "BOOL":
+            consume("BOOL")
+            parse_value_term()
+
+    def parse_value_term() -> None:
+        tok = peek()
+        if tok is None:
+            raise ValueError(f"Unexpected end inside KQL value group: {expr!r}")
+        if tok[0] == "NOT":
+            consume("NOT")
+            parse_value_term()
+            return
+        if tok[0] == "LPAREN":
+            consume("LPAREN")
+            parse_value_expr()
+            consume("RPAREN")
+            return
+        if tok[0] in ("LITERAL", "QUOTED"):
+            consume()
+            return
+        raise ValueError(f"KQL syntax error inside value group: unexpected {tok!r} in {expr!r}")
+
+    def parse_query() -> None:
+        parse_clause()
+        while (tok := peek()) is not None and tok[0] == "BOOL":
+            consume("BOOL")
+            parse_clause()
+
+    def parse_clause() -> None:
+        tok = peek()
+        if tok is None:
+            raise ValueError(f"Unexpected end of KQL clause: {expr!r}")
+        if tok[0] == "NOT":
+            consume("NOT")
+            parse_clause()
+            return
+        if tok[0] == "LPAREN":
+            consume("LPAREN")
+            parse_query()
+            consume("RPAREN")
+            return
+        field_tok = consume("LITERAL")
+        if "\\" in field_tok[1]:
+            raise ValueError(f"Unexpected escape in KQL field name {field_tok[1]!r}")
+        op_tok = consume("OP")
+        nxt = peek()
+        if nxt is None:
+            raise ValueError(f"Missing value after {field_tok[1]} {op_tok[1]} in KQL: {expr!r}")
+        if op_tok[1] == ":" and nxt[0] == "LPAREN":
+            consume("LPAREN")
+            parse_value_expr()
+            consume("RPAREN")
+        elif nxt[0] in ("LITERAL", "QUOTED"):
+            consume()
+        else:
+            raise ValueError(f"Invalid value token {nxt!r} after {field_tok[1]} {op_tok[1]} in KQL: {expr!r}")
+
+    parse_query()
+    if pos != len(tokens):
+        raise ValueError(f"KQL syntax error: unexpected trailing token {tokens[pos]!r} in {expr!r}")
+
+
 def _wrap_panel(
     panel_id: str,
     layer_id: str,
@@ -68,6 +217,7 @@ def _wrap_panel(
     description: str = "",
 ) -> tuple[dict, dict]:
     effective_query = f"({AGENTPOT_BASE_QUERY}) and ({query})" if query else AGENTPOT_BASE_QUERY
+    validate_kql_expression(effective_query)
     panel = {
         "type": "lens",
         "panelIndex": panel_id,
@@ -689,6 +839,7 @@ def build_agentpot_dashboard() -> dict:
 
 
 def main() -> int:
+    validate_kql_expression(AGENTPOT_BASE_QUERY)
     obj = build_agentpot_dashboard()
     OUT_FILE.write_text(json.dumps(obj, separators=(",", ":")) + "\n", encoding="utf-8")
     print(f"Generated AgentPot Kibana NDJSON -> {OUT_FILE} ({len(json.loads(obj['attributes']['panelsJSON']))} panels)")

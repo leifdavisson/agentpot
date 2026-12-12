@@ -57,7 +57,7 @@ To preserve 100% trustworthiness from raw socket capture to [Elastic Kibana](htt
    - Never edit `kibana_agentpot_dashboard.ndjson` by hand; always edit `tpot-integration/build_kibana_agentpot_dashboard.py` and regenerate the NDJSON artifact.
    - Always aggregate **`agentic_signals.keyword` (plural array)** rather than singular `agentic_signal.keyword` so multi-signal events (such as `litellm_key_probe` + `canary_token_replayed`) never lose their secondary signal.
    - Whenever adding a high-volume scanner signal (like `path_traversal_probe`), verify that headline KPI cards (such as `p-ag-signals`) explicitly exclude commodity background noise so panel titles never misrepresent underlying counts.
-   - Maintain the full RFC 1918 (`10.*`, `172.16.*`–`172.31.*`, `192.168.*`), loopback (`127.*`, `::1`), link-local (`169.254.*`, `fe80:*`), and IPv6 ULA (`fc*`, `fd*`) exclusion in `AGENTPOT_BASE_QUERY` and `NON_RFC1918_DASHBOARD_FILTER` so LAN smoke tests never contaminate WAN dashboards.
+   - Maintain the full RFC 1918 (`10.*`, `172.16.*`–`172.31.*`, `192.168.*`), loopback (`127.*`, `::1`), link-local (`169.254.*`, `fe80\:*`), and IPv6 ULA (`fc*`, `fd*`) exclusion in `AGENTPOT_BASE_QUERY` and `NON_RFC1918_DASHBOARD_FILTER` so LAN smoke tests never contaminate WAN dashboards. Always backslash-escape literal colons inside unquoted KQL wildcard tokens (`fe80\:*`, enforced by `validate_kql_expression`), because unescaped `:` is a reserved KQL field-value operator that breaks Kibana rendering even when Saved Object `_import` returns HTTP `200`.
 
 ---
 

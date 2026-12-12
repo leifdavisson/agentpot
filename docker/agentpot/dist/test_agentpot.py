@@ -2195,6 +2195,40 @@ class AgentPotIter003HoneyMatrixTests(unittest.TestCase):
             th.join(timeout=2)
             tmpdir.cleanup()
 
+    def test_kibana_dashboard_kql_grammar_and_ipv6_colon_escape(self) -> None:
+        import importlib.util
+
+        repo_root = Path(__file__).resolve().parents[3]
+        builder_path = repo_root / "tpot-integration" / "build_kibana_agentpot_dashboard.py"
+        ndjson_path = repo_root / "tpot-integration" / "kibana_agentpot_dashboard.ndjson"
+        spec = importlib.util.spec_from_file_location("build_kibana_agentpot_dashboard", builder_path)
+        self.assertIsNotNone(spec)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        # Regression negative controls: unescaped ':' in IPv6 prefix wildcard breaks Kibana @kbn/es-query KQL parser
+        for invalid_kql in (
+            'type.keyword: "AgentPot" and not src_ip.keyword: (10.* or "::1" or fe80:* or fc*)',
+            "src_ip.keyword: fe80:*",
+            'type.keyword: "AgentPot" and (src_ip.keyword: 10.*',
+            'type.keyword: "AgentPot',
+        ):
+            with self.assertRaises(ValueError, msg=f"Expected KQL validator to reject {invalid_kql!r}"):
+                mod.validate_kql_expression(invalid_kql)
+
+        dash = json.loads(ndjson_path.read_text(encoding="utf-8").strip())
+        ss = json.loads(dash["attributes"]["kibanaSavedObjectMeta"]["searchSourceJSON"])
+        top_q = ss["query"]["query"]
+        self.assertIn(r"fe80\:*", top_q)
+        mod.validate_kql_expression(top_q)
+
+        panels = json.loads(dash["attributes"]["panelsJSON"])
+        self.assertGreaterEqual(len(panels), 26)
+        for panel in panels:
+            pq = panel["embeddableConfig"]["attributes"]["state"]["query"]["query"]
+            mod.validate_kql_expression(pq)
+
 
 if __name__ == "__main__":
     unittest.main()
