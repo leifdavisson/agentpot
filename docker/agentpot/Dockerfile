@@ -1,4 +1,4 @@
-FROM alpine:3.23
+FROM alpine:3.25
 
 LABEL maintainer="Internet Radiation / AgentPot Contributors"
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
