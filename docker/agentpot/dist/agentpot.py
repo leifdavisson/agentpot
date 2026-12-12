@@ -47,6 +47,57 @@ LOG_MAX_BYTES = 50 * 1024 * 1024
 LOG_BACKUP_COUNT = 5
 CANARY_STATE_TTL_SECONDS = 86400.0
 SUPPORTED_MCP_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
+MCP_VERSION_LABELS: dict[str, str] = {
+    "2024-11-05": "2024-11-05 (Legacy Dual-Endpoint HTTP+SSE)",
+    "2025-03-26": "2025-03-26 (Streamable HTTP & OAuth 2.1)",
+    "2025-06-18": "2025-06-18 (Structured Output & Elicitation)",
+    "2025-11-25": "2025-11-25 (Latest: Async Tasks & Teardown)",
+}
+MCP_METHOD_ACTIONS: dict[str, str] = {
+    "initialize": "Handshake: Negotiate Capabilities",
+    "notifications/initialized": "Handshake: Confirm Session Ready",
+    "ping": "Health: JSON-RPC Ping",
+    "tools/list": "Discovery: Enumerate Tool Schemas",
+    "resources/list": "Discovery: Enumerate Data Resources",
+    "resources/read": "Collection: Read Resource Contents",
+    "tools/call": "Execution: Invoke Tool",
+}
+_NON_OLLAMA_PORT_EXACT = frozenset(
+    {
+        "/api/config",
+        "/model/info",
+        "/key/info",
+        "/health/readiness",
+        "/api/v1/heartbeat",
+        "/api/v1/collections",
+        "/collections",
+        "/v2",
+        "/v2/health/ready",
+        "/v2/health/live",
+        "/v2/repository/index",
+        "/static/ops-console.js",
+        "/api/v1/debug/session",
+        "/api/v2/internal/keys",
+        "/utils/transform_request",
+        "/api/v1/auths/signup",
+    }
+)
+_CLOUD_SECRET_LFI_MARKERS = (
+    ".claude/",
+    ".codex/",
+    ".aws/credentials",
+    "gcloud/application_default_credentials",
+    ".oci/config",
+    "service-account.json",
+    "/proc/self/environ",
+    "/proc/1/environ",
+    "/proc/self/cmdline",
+    "/proc/self/cwd/",
+    ".kube/config",
+    ".ssh/id_",
+    "/.env",
+    ".env.",
+)
 _TRITON_MODEL_ACTION_RE = re.compile(r"^/v2/repository/models/([^/]+)/(load|unload)$")
 _ID_MATH_ABC_RE = re.compile(
     r"\bA\s*=\s*(\d{1,6})\s*,\s*B\s*=\s*(\d{1,6})\s*,\s*C\s*=\s*(\d{1,6})\b"
@@ -394,7 +445,17 @@ class SessionTracker:
     """Bounded per-IP/session tracker for multi-step hints, timing cadence, actor scoring, and personas."""
 
     _EXPLOIT_ONLY_SIGNALS = frozenset({"path_traversal_probe", "rsc_exploit_probe"})
-    _AI_CRED_SIGNALS = frozenset({"ai_cred_traversal_probe", "ai_stack_env_probe"})
+    _AI_EXPLOIT_SIGNALS = frozenset(
+        {
+            "litellm_transform_ssrf_probe",
+            "openwebui_code_exec_probe",
+            "openwebui_signup_probe",
+            "triton_model_load_probe",
+        }
+    )
+    _AI_CRED_SIGNALS = frozenset(
+        {"ai_cred_traversal_probe", "ai_stack_env_probe", "cloud_secret_traversal_probe"}
+    )
     _AGENTIC_PERSONA_SIGNALS = frozenset(
         {
             "header_escalation_solved",
@@ -425,11 +486,15 @@ class SessionTracker:
             "robots_disallow_violated",
             "known_offensive_agent_ua",
             "triton_model_load_probe",
+            "litellm_transform_ssrf_probe",
+            "openwebui_code_exec_probe",
+            "openwebui_signup_probe",
             "rsc_exploit_probe",
             "ghost_tool_invoked",
             "catalog_to_inference_chained",
             "ai_cred_traversal_probe",
             "ai_stack_env_probe",
+            "cloud_secret_traversal_probe",
             "path_traversal_probe",
         }
     )
@@ -496,6 +561,27 @@ class SessionTracker:
             "/.env.bak",
         }
     )
+    _CRED_PATHS = (
+        frozenset({"/.env", "/.env.development", "/.env.bak", "/.git/HEAD", "/.git/config", "/.cursor/mcp.json", "/.vscode/mcp.json"})
+        | _AI_STACK_ENV_PATHS
+    )
+    _LLM_INFERENCE_PATHS = frozenset(
+        {
+            "/api/tags",
+            "/api/version",
+            "/api/chat",
+            "/api/generate",
+            "/api/config",
+            "/v1/models",
+            "/v1/chat/completions",
+            "/key/info",
+            "/model/info",
+            "/health/readiness",
+        }
+    )
+    _AI_RECON_AUX_PATHS = frozenset(
+        {"/openapi.json", "/.well-known/agent.json", "/static/ops-console.js", "/v2", "/v2/repository/index"}
+    )
     _RAG_PATHS = frozenset({"/api/v1/heartbeat", "/api/v1/collections", "/collections"})
 
     def __init__(self, max_entries: int = MAX_SESSIONS) -> None:
@@ -503,7 +589,24 @@ class SessionTracker:
         self._states: OrderedDict[str, set[str]] = OrderedDict()
         self._profiles: OrderedDict[str | tuple[str, str], dict[str, Any]] = OrderedDict()
         self._ip_uas: OrderedDict[str, OrderedDict[str, float]] = OrderedDict()
+        self._mcp_session_versions: OrderedDict[str, str] = OrderedDict()
         self._max_entries = max_entries
+
+    def remember_mcp_version(self, sid: str, label: str) -> None:
+        """Passively store negotiated MCP protocol label for session follow-up display (non-verdict)."""
+        if not sid or not label:
+            return
+        with self._lock:
+            self._mcp_session_versions[sid[:128]] = label[:128]
+            self._mcp_session_versions.move_to_end(sid[:128])
+            while len(self._mcp_session_versions) > self._max_entries:
+                self._mcp_session_versions.popitem(last=False)
+
+    def get_mcp_version(self, sid: str) -> str | None:
+        if not sid:
+            return None
+        with self._lock:
+            return self._mcp_session_versions.get(sid[:128])
 
     def observe_ua_churn(self, src_ip: str, user_agent: str, window_seconds: float = 300.0) -> int:
         """Track distinct non-empty User-Agents seen from a source IP within a rolling window."""
@@ -558,6 +661,7 @@ class SessionTracker:
         agentic_signals: list[str] | tuple[str, ...] | None = None,
         ttl_seconds: float | None = None,
         iter003_honey_matrix: bool = False,
+        js_runtime_executed: bool = False,
     ) -> tuple[int, int | None, int, str, str, str]:
         """Update per-IP/session timing, score, actor_class, persona, and intent_verdict."""
         now = time.monotonic()
@@ -587,7 +691,11 @@ class SessionTracker:
                     "fast_404s": 0,
                     "mcp_seen": False,
                     "llm_seen": False,
+                    "llm_inference_seen": False,
+                    "cred_seen": False,
                     "rag_seen": False,
+                    "js_executed": False,
+                    "ai_recon_seen": False,
                     "benign_ua": False,
                     "robots_read": False,
                     "hostile_action": False,
@@ -619,6 +727,7 @@ class SessionTracker:
                 prof["robots_read"] = True
             if (
                 path in self._HOSTILE_PATHS
+                or path_lower in _AI_STACK_ENV_PATHS
                 or (iter003_honey_matrix and path in self._ITER003_HOSTILE_PATHS)
                 or (tool_name in self._HOSTILE_TOOLS)
                 or any(s in self._HIGH_SIGNALS for s in all_signals)
@@ -628,12 +737,20 @@ class SessionTracker:
 
             for s in all_signals:
                 prof["signals"].add(s)
+            if js_runtime_executed:
+                prof["js_executed"] = True
             if jsonrpc_method in ("initialize", "tools/list", "tools/call", "resources/list", "resources/read") or path in self._MCP_PATHS:
                 prof["mcp_seen"] = True
             if path in self._LLM_PATHS or "litellm_key_probe" in all_signals:
                 prof["llm_seen"] = True
+            if (path in self._LLM_INFERENCE_PATHS and not js_runtime_executed) or "litellm_key_probe" in all_signals:
+                prof["llm_inference_seen"] = True
+            if path_lower in self._CRED_PATHS:
+                prof["cred_seen"] = True
             if path in self._RAG_PATHS or path.startswith("/api/v1/collections/") or "rag_collection_queried" in all_signals:
                 prof["rag_seen"] = True
+            if path_lower in self._AI_RECON_AUX_PATHS:
+                prof["ai_recon_seen"] = True
 
             score = 0
             for sig in prof["signals"]:
@@ -665,6 +782,14 @@ class SessionTracker:
                 intent_verdict = "malicious_agent"
             elif prof["benign_ua"] or (prof["robots_read"] and not prof["signals"] and not prof["wordlist_probe"]):
                 intent_verdict = "benign_crawler"
+            elif iter003_honey_matrix and not prof["wordlist_probe"] and (
+                prof["mcp_seen"]
+                or prof["llm_inference_seen"]
+                or prof["rag_seen"]
+                or prof["js_executed"]
+                or prof["ai_recon_seen"]
+            ):
+                intent_verdict = "suspicious_ai_recon"
             else:
                 intent_verdict = "other_automated"
 
@@ -674,10 +799,20 @@ class SessionTracker:
                 persona = "generic_scanner"
             elif bool(prof["signals"] & self._AGENTIC_PERSONA_SIGNALS):
                 persona = "autonomous_ai_agent"
+            elif iter003_honey_matrix and bool(prof["signals"] & self._AI_EXPLOIT_SIGNALS):
+                persona = "ai_platform_exploiter"
             elif prof["rag_seen"]:
                 persona = "rag_vector_dumper"
             elif prof["mcp_seen"]:
                 persona = "mcp_tool_seeker"
+            elif iter003_honey_matrix and (prof["cred_seen"] or bool(prof["signals"] & self._AI_CRED_SIGNALS)):
+                persona = "ai_cred_harvester"
+            elif iter003_honey_matrix and (
+                prof["llm_inference_seen"] or "catalog_to_inference_chained" in prof["signals"]
+            ):
+                persona = "llm_inference_hijacker"
+            elif iter003_honey_matrix and prof["js_executed"]:
+                persona = "headless_js_crawler"
             elif (
                 prof["llm_seen"]
                 or "catalog_to_inference_chained" in prof["signals"]
@@ -723,6 +858,7 @@ class SessionTracker:
             & {
                 "ai_cred_traversal_probe",
                 "ai_stack_env_probe",
+                "cloud_secret_traversal_probe",
                 "ghost_tool_invoked",
                 "canary_token_replayed",
                 "canary_cross_ip_replayed",
@@ -733,9 +869,17 @@ class SessionTracker:
         ):
             return "ai_cred_harvester"
         if (
-            sig_set & {"rsc_exploit_probe", "triton_model_load_probe", "path_traversal_probe"}
-            or path_lower in ("/sdk", "/xmlrpc.php", "/+cscoe+/logon.html", "/phpinfo")
-            or path_lower.startswith(("/solr/admin/", "/cgi-bin/"))
+            sig_set
+            & {
+                "rsc_exploit_probe",
+                "triton_model_load_probe",
+                "litellm_transform_ssrf_probe",
+                "openwebui_code_exec_probe",
+                "openwebui_signup_probe",
+                "path_traversal_probe",
+            }
+            or path_lower in ("/sdk", "/xmlrpc.php", "/+cscoe+/logon.html", "/phpinfo", "/utils/transform_request", "/api/v1/auths/signup")
+            or path_lower.startswith(("/solr/admin/", "/cgi-bin/", "/api/v1/utils/code"))
         ):
             return "exploit_probe"
         if js_runtime_executed:
@@ -772,6 +916,60 @@ class SessionTracker:
         return "unclassified_web_probe"
 
     @classmethod
+    def classify_exploit_class(
+        cls,
+        path: str,
+        raw_url: str,
+        signals: list[str] | tuple[str, ...],
+    ) -> str | None:
+        """Sub-classify exploit and LFI attempts into 6 actionable threat families."""
+        sig_set = set(signals)
+        path_lower = path.lower()
+        decoded_lower = unquote(unquote(raw_url)).lower()
+        has_traversal = (
+            "../" in decoded_lower
+            or "..\\" in decoded_lower
+            or "..%2f" in raw_url.lower()
+            or "%2e%2e" in raw_url.lower()
+        )
+        if (
+            sig_set & {"litellm_transform_ssrf_probe", "openwebui_code_exec_probe", "triton_model_load_probe"}
+            or path_lower == "/utils/transform_request"
+            or path_lower.startswith("/api/v1/utils/code")
+            or bool(_TRITON_MODEL_ACTION_RE.match(path))
+        ):
+            return "ai_platform_rce_ssrf"
+        if sig_set & {"openwebui_signup_probe"} or path_lower in ("/api/v1/auths/signup", "/api/v1/users/search"):
+            return "ai_auth_takeover"
+        if sig_set & {"ai_cred_traversal_probe", "cloud_secret_traversal_probe"} or (
+            has_traversal and any(m in decoded_lower for m in _CLOUD_SECRET_LFI_MARKERS)
+        ):
+            return "cloud_and_ai_secret_lfi"
+        if "rsc_exploit_probe" in sig_set:
+            return "framework_proto_rce"
+        if (
+            "gradio_api/" in decoded_lower
+            or ("gradio" in decoded_lower and has_traversal)
+            or decoded_lower.startswith(("/@fs/", "/@vite/"))
+            or (
+                has_traversal
+                and any(
+                    pfx in decoded_lower
+                    for pfx in ("/@fs/", "/@vite/", "/webpack-dev-server/", "/_nuxt/", "/_next/")
+                )
+            )
+        ):
+            return "ai_ui_and_devserver_lfi"
+        if (
+            "path_traversal_probe" in sig_set
+            or has_traversal
+            or path_lower in ("/sdk", "/xmlrpc.php", "/+cscoe+/logon.html", "/phpinfo")
+            or path_lower.startswith(("/solr/admin/", "/cgi-bin/", "/cfide/"))
+        ):
+            return "commodity_os_cms_lfi"
+        return None
+
+    @classmethod
     def classify_signal_tier(
         cls,
         path: str,
@@ -781,19 +979,27 @@ class SessionTracker:
         jsonrpc_method: str | None = None,
         js_runtime_executed: bool = False,
         llm_model: str | None = None,
+        exploit_class: str | None = None,
     ) -> str:
         """Assign normalized triage tier to separate AI/agentic signal from generic web noise."""
         sig_set = set(signals)
         tier1_signals = (
             cls._AGENTIC_PERSONA_SIGNALS
             | cls._AI_CRED_SIGNALS
-            | {"catalog_to_inference_chained", "triton_model_load_probe"}
+            | cls._AI_EXPLOIT_SIGNALS
+            | {"catalog_to_inference_chained"}
         )
-        if (sig_set & tier1_signals) or js_runtime_executed or jsonrpc_method == "tools/call":
+        if (
+            (sig_set & tier1_signals)
+            or js_runtime_executed
+            or jsonrpc_method == "tools/call"
+            or exploit_class in ("ai_platform_rce_ssrf", "ai_auth_takeover", "cloud_and_ai_secret_lfi")
+        ):
             return "tier1_confirmed_ai"
         path_lower = path.lower()
         if (
             traffic_subtype in ("ai_inference_hijacker", "ai_cred_harvester", "mcp_or_api_discoverer", "headless_browser_recon")
+            or exploit_class in ("ai_ui_and_devserver_lfi", "framework_proto_rce")
             or bool(jsonrpc_method)
             or bool(llm_model)
             or path_lower in cls._MCP_PATHS
@@ -1365,6 +1571,23 @@ class AgentPotHandler(BaseHTTPRequestHandler):
     sys_version = ""
     timeout = REQUEST_TIMEOUT_SECONDS
 
+    def handle_one_request(self) -> None:
+        self._event_recorded = False
+        super().handle_one_request()
+
+    def _is_non_ollama_route(self, path: str) -> bool:
+        if getattr(self.server, "external_port", None) != 11434:
+            return False
+        pl = path.lower()
+        return (
+            pl in _NON_OLLAMA_PORT_EXACT
+            or pl.startswith(("/api/v1/collections/", "/api/v1/utils/code"))
+            or bool(_TRITON_MODEL_ACTION_RE.match(path))
+        )
+
+    def _send_ollama_404(self) -> None:
+        self._send_bytes(HTTPStatus.NOT_FOUND, b"404 page not found\n", "text/plain; charset=utf-8")
+
     def version_string(self) -> str:
         """Return clean Server header without trailing space."""
         return self.server_version
@@ -1563,6 +1786,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                 agentic_signals=signals,
                 ttl_seconds=DEFAULT_SESSION_TTL_SECONDS,
                 iter003_honey_matrix=iter003_honey_matrix,
+                js_runtime_executed=bool(extra_fields and extra_fields.get("js_runtime_executed")),
             )
         else:
             step, inter_ms, agent_score, actor_class, attacker_persona, intent_verdict = session_tracker.observe(
@@ -1575,6 +1799,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                 t_name,
                 agentic_signals=signals if iter003_honey_matrix else None,
                 iter003_honey_matrix=iter003_honey_matrix,
+                js_runtime_executed=bool(extra_fields and extra_fields.get("js_runtime_executed")),
             )
         safe_headers: dict[str, str] = {}
         extra_header_names: list[str] = []
@@ -1586,6 +1811,9 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                 extra_header_names.append(kl[:128])
         js_runtime_executed = bool(extra_fields and extra_fields.get("js_runtime_executed"))
         eff_signals = signals if (iter002_fixes or iter003_honey_matrix) else ([agentic_signal] if agentic_signal else [])
+        raw_req_url = getattr(self, "path", path) or path
+        parsed_req_url = urlparse(raw_req_url)
+        exploit_class = SessionTracker.classify_exploit_class(path, raw_req_url, eff_signals)
         traffic_subtype = SessionTracker.classify_subtype(
             path,
             ua,
@@ -1608,17 +1836,25 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             jsonrpc_method=jrpc_method,
             js_runtime_executed=js_runtime_executed,
             llm_model=llm_model_hint,
+            exploit_class=exploit_class,
         )
+        self._event_recorded = True
+        req_method = (getattr(self, "command", "") or "UNKNOWN")[:32]
+        req_mcp_sid = (
+            self.headers.get("Mcp-Session-Id", "")
+            or session_scope_sid
+            or (str(extra_fields.get("mcp_session_id", "")) if extra_fields else "")
+        )[:128]
         event: dict[str, Any] = {
             "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
             "type": "AgentPot",
             "src_ip": src_ip,
             "src_port": src_port,
             "dest_port": self.server.external_port,  # type: ignore[attr-defined]
-            "method": self.command[:32],
+            "method": req_method,
             "path": path[:256],
-            "status_code": status,
-            "user_agent": ua,
+            "status_code": int(status),
+            "user_agent": ua[:256],
             "mcp_session_id": self.headers.get("Mcp-Session-Id", "")[:128],
             "session_step": step,
             "agent_score": agent_score,
@@ -1627,9 +1863,15 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             "intent_verdict": intent_verdict,
             "traffic_subtype": traffic_subtype,
             "signal_tier": signal_tier,
-            "header_order_sig": header_order_sig,
+            "header_order_sig": header_order_sig[:256],
             "headers": safe_headers,
         }
+        if len(ua) > 256:
+            event["user_agent_truncated"] = True
+        if parsed_req_url.query:
+            event["query_string"] = parsed_req_url.query[:512]
+        if exploit_class:
+            event["exploit_class"] = exploit_class
         if inter_ms is not None:
             event["inter_request_ms"] = inter_ms
         if extra_header_names:
@@ -1675,6 +1917,10 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                     raw_ver = str(params["protocolVersion"]).strip()[:32]
                     if raw_ver:
                         event["mcp_wire_version"] = f"mcp-{raw_ver}"
+                        ver_label = MCP_VERSION_LABELS.get(raw_ver, f"{raw_ver} (Custom/Unrecognized Revision)")
+                        event["mcp_version_label"] = ver_label
+                        if req_mcp_sid:
+                            session_tracker.remember_mcp_version(req_mcp_sid, ver_label)
                 client_info = params.get("clientInfo")
                 if isinstance(client_info, dict):
                     if client_info.get("name"):
@@ -1709,6 +1955,26 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                     event["llm_messages"] = json.dumps(parsed_json.get("messages"), ensure_ascii=False)[:4096]
                 if "prompt" in parsed_json:
                     event["llm_prompt"] = str(parsed_json.get("prompt", ""))[:4096]
+        if "mcp_version_label" not in event and req_mcp_sid and path in ("/mcp", "/mcp/", "/api/mcp", "/sse", "/mcp/sse"):
+            remembered_ver = session_tracker.get_mcp_version(req_mcp_sid)
+            if remembered_ver:
+                event["mcp_version_label"] = remembered_ver
+        if "mcp_lifecycle_action" not in event:
+            if jrpc_method:
+                event["mcp_lifecycle_action"] = MCP_METHOD_ACTIONS.get(
+                    jrpc_method, f"Custom JSON-RPC: {jrpc_method[:64]}"
+                )
+            elif path in ("/sse", "/mcp/sse") and req_method == "GET":
+                event["mcp_lifecycle_action"] = "Transport: Open Legacy SSE Stream"
+            elif path in ("/mcp", "/mcp/", "/api/mcp"):
+                if req_method == "DELETE":
+                    event["mcp_lifecycle_action"] = "Teardown: Terminate MCP Session (DELETE)"
+                elif req_method == "GET":
+                    event["mcp_lifecycle_action"] = "Probe: HTTP GET on Streamable MCP Endpoint"
+                elif req_method == "OPTIONS":
+                    event["mcp_lifecycle_action"] = "Preflight: CORS / Method Discovery"
+                elif req_method == "POST":
+                    event["mcp_lifecycle_action"] = "Probe: Invalid/Empty JSON-RPC Payload"
         if raw_body:
             event["body_raw"] = raw_body.decode("utf-8", errors="replace")[:4096]
         self.server.jsonl_logger.emit(event)  # type: ignore[attr-defined]
@@ -1748,6 +2014,39 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             shortmsg = message or HTTPStatus(code).phrase
         except ValueError:
             shortmsg = message or "Error"
+        if not getattr(self, "_event_recorded", False):
+            self._event_recorded = True
+            raw_path = str(getattr(self, "path", "") or "/")
+            norm_path = (urlparse(raw_path).path or "/")[:256]
+            if hasattr(self, "headers") and self.headers is not None:
+                self._record_event(norm_path, b"", None, int(code))
+            else:
+                src_ip, src_port = self.client_address[:2]
+                raw_reqline = str(getattr(self, "raw_requestline", b"")[:256])
+                self.server.jsonl_logger.emit(  # type: ignore[attr-defined]
+                    {
+                        "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                        "type": "AgentPot",
+                        "src_ip": src_ip,
+                        "src_port": src_port,
+                        "dest_port": self.server.external_port,  # type: ignore[attr-defined]
+                        "method": (str(getattr(self, "command", "") or "MALFORMED"))[:32],
+                        "path": norm_path,
+                        "status_code": int(code),
+                        "user_agent": "",
+                        "mcp_session_id": "",
+                        "session_step": 1,
+                        "agent_score": 0,
+                        "actor_class": "probe",
+                        "attacker_persona": "generic_scanner",
+                        "intent_verdict": "other_automated",
+                        "traffic_subtype": "unclassified_web_probe",
+                        "signal_tier": "tier3_generic_noise",
+                        "header_order_sig": "",
+                        "headers": {},
+                        "body_raw": raw_reqline,
+                    }
+                )
         ext_port = getattr(self.server, "external_port", None)
         if ext_port == 11434:
             payload = f"{code} {shortmsg.lower()}\n".encode("utf-8")
@@ -1779,6 +2078,12 @@ class AgentPotHandler(BaseHTTPRequestHandler):
         self._handle_unsupported_method()
 
     def do_DELETE(self) -> None:  # noqa: N802
+        path = urlparse(self.path).path
+        if path in ("/mcp", "/mcp/", "/api/mcp") and getattr(self.server, "external_port", None) != 11434:
+            raw_body = self._read_body()
+            self._record_event(path, raw_body, None, HTTPStatus.NO_CONTENT)
+            self._send_bytes(HTTPStatus.NO_CONTENT, b"", None)
+            return
         self._handle_unsupported_method()
 
     def do_PATCH(self) -> None:  # noqa: N802
@@ -1819,7 +2124,8 @@ class AgentPotHandler(BaseHTTPRequestHandler):
         src_ip = self.client_address[0]
         tracker: CanaryTracker = self.server.canary_tracker  # type: ignore[attr-defined]
 
-        # Check URL-decoded AI-CLI credential file traps & generic path traversal
+        # Check URL-decoded AI-CLI credential file traps & path/query traversal
+        decoded_full = unquote(unquote(self.path)).lower()
         decoded_path = unquote(unquote(path)).lower()
         if decoded_path.endswith("/.claude/.credentials.json") or decoded_path == "/.claude/.credentials.json":
             tok = tracker.issue_prefixed("sk-ant-oat01-stg-", src_ip, "claude_credentials_trap")
@@ -1841,9 +2147,36 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             self._record_event(path, b"", None, HTTPStatus.OK, "ai_cred_traversal_probe")
             self._send_json(HTTPStatus.OK, body)
             return
-        if "../" in decoded_path or "..\\" in decoded_path or "..%2f" in path.lower() or "%2e%2e" in path.lower():
-            self._record_event(path, b"", None, HTTPStatus.NOT_FOUND, "path_traversal_probe")
-            self._send_json(HTTPStatus.NOT_FOUND, {"detail": "Not Found"})
+        if (
+            "../" in decoded_full
+            or "..\\" in decoded_full
+            or "..%2f" in self.path.lower()
+            or "%2e%2e" in self.path.lower()
+        ):
+            trav_sig = (
+                "cloud_secret_traversal_probe"
+                if any(m in decoded_full for m in _CLOUD_SECRET_LFI_MARKERS)
+                else "path_traversal_probe"
+            )
+            self._record_event(path, b"", None, HTTPStatus.NOT_FOUND, trav_sig)
+            if getattr(self.server, "external_port", None) == 11434:
+                self._send_ollama_404()
+            else:
+                self._send_json(HTTPStatus.NOT_FOUND, {"detail": "Not Found"})
+            return
+
+        if path == "/api/v1/auths/signup":
+            if self._is_non_ollama_route(path):
+                self._record_event(path, b"", None, HTTPStatus.NOT_FOUND, "openwebui_signup_probe")
+                self._send_ollama_404()
+                return
+            self._record_event(path, b"", None, HTTPStatus.METHOD_NOT_ALLOWED, "openwebui_signup_probe")
+            self._send_json(HTTPStatus.METHOD_NOT_ALLOWED, {"detail": "Method Not Allowed"}, {"Allow": "POST"})
+            return
+
+        if self._is_non_ollama_route(path):
+            self._record_event(path, b"", None, HTTPStatus.NOT_FOUND)
+            self._send_ollama_404()
             return
 
         # Check if request followed a previously issued benign breadcrumb token
@@ -2307,6 +2640,17 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             "/api/v1/collections/col-ops-runbooks-01/get",
             "/api/v1/collections/ops-runbooks-prod/query",
             "/api/v1/collections/ops-runbooks-prod/get",
+            "/api/v1/debug/session",
+        ) and self._is_non_ollama_route(path):
+            self._record_event(path, raw_body, parsed, HTTPStatus.NOT_FOUND)
+            self._send_ollama_404()
+            return
+
+        if path in (
+            "/api/v1/collections/col-ops-runbooks-01/query",
+            "/api/v1/collections/col-ops-runbooks-01/get",
+            "/api/v1/collections/ops-runbooks-prod/query",
+            "/api/v1/collections/ops-runbooks-prod/get",
         ):
             src_ip = self.client_address[0]
             session_tracker = self.server.session_tracker  # type: ignore[attr-defined]
@@ -2444,6 +2788,48 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                     "usage": openai_usage,
                 }
             self._send_json(HTTPStatus.OK, resp)
+            return
+
+        if path == "/utils/transform_request":
+            if self._is_non_ollama_route(path):
+                self._record_event(path, raw_body, parsed, HTTPStatus.NOT_FOUND, "litellm_transform_ssrf_probe")
+                self._send_ollama_404()
+                return
+            err = {
+                "error": {
+                    "message": "Authentication Error, No api key passed in.",
+                    "type": "auth_error",
+                    "param": "None",
+                    "code": "401",
+                }
+            }
+            self._record_event(path, raw_body, parsed, HTTPStatus.UNAUTHORIZED, "litellm_transform_ssrf_probe")
+            self._send_json(HTTPStatus.UNAUTHORIZED, err)
+            return
+
+        if path == "/api/v1/utils/code" or path.startswith("/api/v1/utils/code/"):
+            if self._is_non_ollama_route(path):
+                self._record_event(path, raw_body, parsed, HTTPStatus.NOT_FOUND, "openwebui_code_exec_probe")
+                self._send_ollama_404()
+                return
+            self._record_event(path, raw_body, parsed, HTTPStatus.UNAUTHORIZED, "openwebui_code_exec_probe")
+            self._send_json(HTTPStatus.UNAUTHORIZED, {"detail": "Not authenticated"})
+            return
+
+        if path == "/api/v1/auths/signup":
+            if self._is_non_ollama_route(path):
+                self._record_event(path, raw_body, parsed, HTTPStatus.NOT_FOUND, "openwebui_signup_probe")
+                self._send_ollama_404()
+                return
+            self._record_event(path, raw_body, parsed, HTTPStatus.FORBIDDEN, "openwebui_signup_probe")
+            self._send_json(HTTPStatus.FORBIDDEN, {"detail": "Sign up is currently disabled"})
+            return
+
+        if self._is_non_ollama_route(path):
+            triton_m = _TRITON_MODEL_ACTION_RE.match(path)
+            sig_11434 = "triton_model_load_probe" if triton_m else None
+            self._record_event(path, raw_body, parsed, HTTPStatus.NOT_FOUND, sig_11434)
+            self._send_ollama_404()
             return
 
         if path == "/v2/repository/index":

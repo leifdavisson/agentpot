@@ -299,7 +299,7 @@ def datatable_panel(
     first_metric_id = "m0"
     for idx, (label, field, size) in enumerate(dim_specs):
         cid = f"d{idx}"
-        cols[cid] = _terms_col(label, field, size, first_metric_id, missing_bucket=False)
+        cols[cid] = _terms_col(label, field, size, first_metric_id, missing_bucket=missing_bucket_all)
         order.append(cid)
         vis_cols.append({"columnId": cid, "isTransposed": False})
 
@@ -335,15 +335,26 @@ def build_agentpot_dashboard() -> dict:
         ),
         metric_panel(
             "p-ag-signals",
-            "Agentic Breadcrumb/Hint Follow-Ups",
+            "Confirmed AI & Canary Trap Triggers",
             {"x": 24, "y": 0, "w": 12, "h": 7},
-            "Confirmed Follow-Ups",
+            "Confirmed AI Triggers",
             op_type="count",
-            source_field="agentic_signal.keyword",
+            query=(
+                "agentic_signals.keyword: ("
+                "breadcrumb_followed or header_escalation_solved or hint_followed_read_config or "
+                "hint_followed_sql_schema or rag_collection_queried or canary_token_replayed or "
+                "canary_cross_ip_replayed or robots_disallow_violated or self_identified_mcp_tool or "
+                "self_identified_http_session or ghost_tool_invoked or mcp_resource_read or "
+                "catalog_to_inference_chained or ai_cred_traversal_probe or ai_stack_env_probe or "
+                "cloud_secret_traversal_probe or litellm_transform_ssrf_probe or "
+                "openwebui_code_exec_probe or openwebui_signup_probe or triton_model_load_probe or "
+                "pip_index_probed or git_client_probed"
+                ") or js_runtime_executed: true"
+            ),
             description=(
-                "Counts confirmed multi-step agentic behaviors: following a unique hidden decoy URL ('breadcrumb'), "
-                "solving the JS->403 custom header puzzle, chaining MCP tool hints, querying decoy RAG collections, "
-                "or probing the 404 pip/git traps."
+                "Counts confirmed AI-specific and multi-step behaviors (canary replays, followed breadcrumbs/MCP hints, "
+                "header escalation, RAG dumps, catalog->inference chaining, AI/cloud secret LFI, LiteLLM/Open WebUI/Triton "
+                "exploits, and headless JS execution) while excluding commodity win.ini/etc-passwd scanner noise."
             ),
         ),
         metric_panel(
@@ -365,17 +376,15 @@ def build_agentpot_dashboard() -> dict:
         ),
         hbar_panel(
             "p-ag-signals-bar",
-            "Agentic Signals Triggered",
+            "Agentic Signals Triggered (Plural Array)",
             {"x": 24, "y": 7, "w": 24, "h": 14},
             "Signal",
-            "agentic_signal.keyword",
+            "agentic_signals.keyword",
             "Events",
-            size=10,
+            size=15,
             description=(
-                "Which specific traps fired: breadcrumb_followed (parsed a unique 8-hex hidden URL), "
-                "header_escalation_solved (read JS -> hit 403 -> sent X-Ops-Role: auditor), hint_followed_* "
-                "(multi-turn MCP reasoning), self_identified_* (filled out model/harness audit fields), "
-                "rag_collection_queried (ChromaDB dump), pip_index_probed / git_client_probed."
+                "All behavioral and exploit signals fired across agentic_signals.keyword (plural array, preserving "
+                "secondary signals such as canary_token_replayed when paired with litellm_key_probe or MCP hints)."
             ),
         ),
         hbar_panel(
@@ -476,30 +485,30 @@ def build_agentpot_dashboard() -> dict:
         ),
         hbar_panel(
             "p-ag-personas",
-            "Attacker Personas (Intent Classification)",
+            "Attacker Personas (Refined Intent Taxonomy)",
             {"x": 24, "y": 65, "w": 24, "h": 14},
             "Attacker Persona",
             "attacker_persona.keyword",
             "Events",
-            size=10,
+            size=12,
             description=(
-                "Classifies incoming callers by observed intent: autonomous_ai_agent (solved multi-step traps or replayed "
-                "canary credentials), mcp_tool_seeker (probed /mcp or /sse), llmjacker_key_harvester (probed Ollama/OpenAI/LiteLLM/Open WebUI "
-                "or .env), rag_vector_dumper (probed ChromaDB/Qdrant), or generic_scanner."
+                "Classifies callers into actionable personas: autonomous_ai_agent, ai_platform_exploiter, "
+                "ai_cred_harvester, llm_inference_hijacker, mcp_tool_seeker, rag_vector_dumper, "
+                "headless_js_crawler, web_exploit_scanner, benign_indexer, and generic_scanner."
             ),
         ),
         hbar_panel(
             "p-ag-verdict",
-            "Intent Verdict (Benign vs. Malicious vs. Other)",
+            "Intent Verdict (4-State High-SNR Ladder)",
             {"x": 0, "y": 79, "w": 24, "h": 14},
             "Intent Verdict",
             "intent_verdict.keyword",
             "Events",
             size=6,
             description=(
-                "Separates benign_crawler (known crawlers or robots.txt-compliant bots), malicious_agent "
-                "(robots.txt Disallow violators, .env/.git probers, role escalators, offensive MCP tool callers, "
-                "RAG dumpers, or canary token replayers), and other_automated (generic probes)."
+                "4-state verdict ladder: malicious_agent (exploits, credential/env traps, inference abuse, canary replay, "
+                "robots Disallow violation), suspicious_ai_recon (focused MCP/LLM/RAG/JS reconnaissance), "
+                "benign_crawler (verified research/ASM indexers & compliant bots), and other_automated (generic scans)."
             ),
         ),
         hbar_panel(
@@ -525,29 +534,37 @@ def build_agentpot_dashboard() -> dict:
         ),
         hbar_panel(
             "p-ag-exploits",
-            "Triton V2, RSC Exploit & Ghost-Tool Probes",
+            "AI Platform RCE, SSRF, Triton & Ghost-Tool Probes",
             {"x": 16, "y": 93, "w": 16, "h": 14},
             "Signal",
             "agentic_signals.keyword",
             "Hits",
             size=10,
-            query="agentic_signals.keyword: (triton_model_load_probe or rsc_exploit_probe or ghost_tool_invoked or mcp_resource_read)",
-            description="Targeted AI inference/MCP abuse probes: NVIDIA Triton model loads, React Server Components Flight exploits, HoneyMCP-style ghost tools, and MCP resource reads.",
+            query=(
+                "agentic_signals.keyword: ("
+                "litellm_transform_ssrf_probe or openwebui_code_exec_probe or openwebui_signup_probe or "
+                "triton_model_load_probe or rsc_exploit_probe or ghost_tool_invoked or mcp_resource_read"
+                ")"
+            ),
+            description="Targeted AI platform & MCP abuse probes: LiteLLM external_account SSRF, Open WebUI Python RCE & signup takeover, NVIDIA Triton model loads, RSC Flight exploits, ghost tools, and MCP resource reads.",
         ),
-        hbar_panel(
+        datatable_panel(
             "p-ag-mcpver",
-            "Passive MCP Protocol Version Fingerprints",
+            "Passive MCP Protocol Generations & Client Behavior",
             {"x": 32, "y": 93, "w": 16, "h": 14},
-            "MCP Protocol Version",
-            "mcp_wire_version.keyword",
-            "Handshakes",
-            size=10,
-            query="mcp_wire_version: *",
-            description="Non-verdict passive MCP SDK protocolVersion telemetry (prefixed mcp-* to prevent ES date auto-mapping) from POST /mcp initialize handshakes.",
+            [
+                ("MCP Spec Generation", "mcp_version_label.keyword", 8),
+                ("Lifecycle Action", "mcp_lifecycle_action.keyword", 4),
+                ("Client Harness", "mcp_client_name.keyword", 3),
+            ],
+            [("Events", "count", "___records___")],
+            query="mcp_version_label: * or mcp_lifecycle_action: * or mcp_wire_version: *",
+            missing_bucket_all=True,
+            description="Non-verdict passive MCP protocol generation labels (Legacy HTTP+SSE vs. Streamable HTTP/OAuth 2.1 vs. Structured Output vs. Async Tasks/Teardown) paired with live lifecycle actions and reported clientInfo.",
         ),
         hbar_panel(
             "p-ag-subtype",
-            "Traffic Subtype Breakdown (Decomposing other_automated)",
+            "Traffic Subtype Breakdown",
             {"x": 0, "y": 107, "w": 16, "h": 14},
             "Traffic Subtype",
             "traffic_subtype.keyword",
@@ -568,14 +585,20 @@ def build_agentpot_dashboard() -> dict:
         ),
         hbar_panel(
             "p-ag-iter005",
-            "AI Credential Traversal, Chaining & JS Execution",
+            "AI Credential LFI, Chaining & Exploit Signals",
             {"x": 32, "y": 107, "w": 16, "h": 14},
-            "Signal / Subtype",
-            "traffic_subtype.keyword",
+            "AI Signal",
+            "agentic_signals.keyword",
             "Hits",
             size=10,
-            query="agentic_signals.keyword: (ai_cred_traversal_probe or ai_stack_env_probe or catalog_to_inference_chained or path_traversal_probe) or js_runtime_executed: true",
-            description="High-confidence captures: .claude/.credentials.json & AI-stack .env probes, dynamic /api/tags -> inference chaining, and confirmed headless JS execution.",
+            query=(
+                "agentic_signals.keyword: ("
+                "ai_cred_traversal_probe or ai_stack_env_probe or cloud_secret_traversal_probe or "
+                "catalog_to_inference_chained or litellm_transform_ssrf_probe or "
+                "openwebui_code_exec_probe or openwebui_signup_probe"
+                ")"
+            ),
+            description="High-confidence AI credential & platform signals (.claude/.codex traps, AI-stack .env, Cloud IAM LFI, catalog->inference chaining, LiteLLM SSRF, Open WebUI RCE/signup) without commodity win.ini noise.",
         ),
         hbar_panel(
             "p-ag-signal-tier",
@@ -585,7 +608,7 @@ def build_agentpot_dashboard() -> dict:
             "signal_tier.keyword",
             "Events",
             size=6,
-            description="Normalized SNR triage tier: tier1_confirmed_ai (confirmed agentic/canary/MCP/AI-cred traps), tier2_ai_targeted (AI/LLM/MCP endpoints), and tier3_generic_noise (web scanner background radiation).",
+            description="Normalized SNR triage tier: tier1_confirmed_ai (confirmed agentic/canary/MCP/AI-cred/AI-RCE traps), tier2_ai_targeted (AI/LLM/MCP endpoints & AI-UI LFI), and tier3_generic_noise (commodity scanner background radiation).",
         ),
         hbar_panel(
             "p-ag-llm-probes",
@@ -597,6 +620,28 @@ def build_agentpot_dashboard() -> dict:
             size=8,
             query="llm_probe_type: *",
             description="Structured classification of LLM inference probes: tool_call_probe (OpenAI tools/function-calling checks), identity_math_check (anti-honeypot arithmetic/identity challenges), context_padding_probe, liveness_ping, and substantive_prompt.",
+        ),
+        hbar_panel(
+            "p-ag-exploit-class",
+            "Exploit Sub-Classes (AI Platform vs. Commodity LFI)",
+            {"x": 0, "y": 135, "w": 24, "h": 14},
+            "Exploit Class",
+            "exploit_class.keyword",
+            "Exploit Hits",
+            size=8,
+            query="exploit_class: *",
+            description="Decomposes exploit traffic into 6 actionable families: ai_platform_rce_ssrf, ai_auth_takeover, cloud_and_ai_secret_lfi, ai_ui_and_devserver_lfi, framework_proto_rce, and commodity_os_cms_lfi.",
+        ),
+        hbar_panel(
+            "p-ag-mcp-actions",
+            "MCP Lifecycle Actions Observed",
+            {"x": 24, "y": 135, "w": 24, "h": 14},
+            "MCP Action",
+            "mcp_lifecycle_action.keyword",
+            "Events",
+            size=12,
+            query="mcp_lifecycle_action: *",
+            description="Human-readable Model Context Protocol lifecycle actions across Streamable HTTP and SSE transports (Handshake, Discovery, Resource Collection, Tool Execution, and DELETE /mcp Session Teardown).",
         ),
     ]
 
