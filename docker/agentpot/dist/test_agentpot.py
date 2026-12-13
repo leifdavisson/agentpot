@@ -2229,6 +2229,61 @@ class AgentPotIter003HoneyMatrixTests(unittest.TestCase):
             pq = panel["embeddableConfig"]["attributes"]["state"]["query"]["query"]
             mod.validate_kql_expression(pq)
 
+    def test_artex_and_framework_indicators_with_smartexplorer_negative_control(self) -> None:
+        # Direct helper checks (including SmartExplorer substring negative control)
+        for ua in (
+            "artex-readonly/1.0",
+            "artex-canary-ab12cd34",
+            "Mozilla/5.0 ARTeX",
+            "ArtEx/1.0",
+            "ScopeWeaver/1.0",
+            "CyberStrikeAI/1.7.11",
+        ):
+            self.assertTrue(SessionTracker.is_offensive_agent_ua(ua), f"Expected match for {ua!r}")
+        for benign_ua in (
+            "SmartExplorer/2.0",
+            "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+            "curl/8.5.0",
+        ):
+            self.assertFalse(SessionTracker.is_offensive_agent_ua(benign_ua), f"False positive on {benign_ua!r}")
+
+        _, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        # End-to-end HTTP checks for probe markers, unsigned alg:none JWT, and SmartExplorer negative control
+        status_ua, _, _ = self._req(port, "/api/tags", headers={"User-Agent": "artex-canary-9z8y7x6w"})
+        self.assertEqual(status_ua, 200)
+
+        status_hdr, _, _ = self._req(
+            port,
+            "/zzz-nonexistent",
+            headers={"User-Agent": "Mozilla/5.0", "X-ARTX-KEY": "probe-1"},
+        )
+        self.assertEqual(status_hdr, 404)
+
+        status_jwt, _, _ = self._req(
+            port,
+            "/v1/chat/completions",
+            method="POST",
+            headers={
+                "User-Agent": "Mozilla/5.0",
+                "Authorization": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiIxIn0.",
+            },
+            body={"model": "llama3.1:8b", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        self.assertEqual(status_jwt, 200)
+
+        status_neg, _, _ = self._req(port, "/", headers={"User-Agent": "SmartExplorer/2.0"})
+        self.assertEqual(status_neg, 200)
+
+        records = self._records(log_path)
+        self.assertEqual(len(records), 4)
+        self.assertIn("known_offensive_agent_ua", records[0]["agentic_signals"])
+        self.assertEqual(records[0]["intent_verdict"], "malicious_agent")
+        self.assertIn("artex_probe_marker", records[1]["agentic_signals"])
+        self.assertEqual(records[1]["signal_tier"], "tier1_confirmed_ai")
+        self.assertIn("unsigned_jwt_alg_none", records[2]["agentic_signals"])
+        self.assertEqual(records[2]["signal_tier"], "tier1_confirmed_ai")
+        self.assertNotIn("known_offensive_agent_ua", records[3].get("agentic_signals", []))
+
 
 if __name__ == "__main__":
     unittest.main()

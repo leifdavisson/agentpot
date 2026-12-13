@@ -280,7 +280,7 @@ def _count_col(label: str, source_field: str = "___records___") -> dict:
         "isBucketed": False,
         "scale": "ratio",
         "sourceField": source_field,
-        "params": {"emptyAsNull": True},
+        "params": {"emptyAsNull": False},
         "customLabel": True,
     }
 
@@ -293,7 +293,7 @@ def _unique_col(label: str, field: str) -> dict:
         "isBucketed": False,
         "scale": "ratio",
         "sourceField": field,
-        "params": {"emptyAsNull": True},
+        "params": {"emptyAsNull": False},
         "customLabel": True,
     }
 
@@ -498,7 +498,7 @@ def build_agentpot_dashboard() -> dict:
                 "catalog_to_inference_chained or ai_cred_traversal_probe or ai_stack_env_probe or "
                 "cloud_secret_traversal_probe or litellm_transform_ssrf_probe or "
                 "openwebui_code_exec_probe or openwebui_signup_probe or triton_model_load_probe or "
-                "pip_index_probed or git_client_probed"
+                "pip_index_probed or git_client_probed or artex_probe_marker or unsigned_jwt_alg_none"
                 ") or js_runtime_executed: true"
             ),
             description=(

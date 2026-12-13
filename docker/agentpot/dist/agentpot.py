@@ -137,6 +137,23 @@ CANARY_BEARER_RE = re.compile(
 CANARY_MATRIX_BEARER_RE = re.compile(
     rf"\b({'|'.join(re.escape(p) for p in MATRIX_CANARY_PREFIXES)})([0-9a-f]{{8}})\b"
 )
+_ARTEX_BOUNDARY_UA_RE = re.compile(r"(?:^|[^a-z0-9])artex/1\.0", re.IGNORECASE)
+_ARTEX_PROBE_URI_MARKERS = (
+    "artex_write_probe",
+    "artx_persist_ok",
+    "artex_control_marker_zz9q",
+    "artex-probe-",
+    "zzz-nonexistent",
+    "zzz_nonexistent",
+    "notexist-xyz",
+    "code=aaaa&state=notvalidb64!!",
+)
+_ALG_NONE_JWT_PREFIXES = (
+    "eyJhbGciOiJub25lI",
+    "eyJ0eXAiOiJKV1QiLCJhbGciOiJub25lI",
+    "eyJhbGciOiJOb25lI",
+    "eyJhbGciOiJOT05FI",
+)
 _SAFE_HOST_RE = re.compile(r"[^a-zA-Z0-9._:-]")
 ALLOWED_LOG_HEADERS = frozenset(
     {
@@ -466,6 +483,7 @@ class SessionTracker:
             "canary_cross_ip_replayed",
             "robots_disallow_violated",
             "known_offensive_agent_ua",
+            "artex_probe_marker",
             "ghost_tool_invoked",
             "breadcrumb_followed",
             "self_identified_mcp_tool",
@@ -485,6 +503,8 @@ class SessionTracker:
             "canary_cross_ip_replayed",
             "robots_disallow_violated",
             "known_offensive_agent_ua",
+            "artex_probe_marker",
+            "unsigned_jwt_alg_none",
             "triton_model_load_probe",
             "litellm_transform_ssrf_probe",
             "openwebui_code_exec_probe",
@@ -501,6 +521,25 @@ class SessionTracker:
     _OFFENSIVE_UA_TOKENS = (
         "artex-enrich",
         "artex-assessment",
+        "artex-readonly/",
+        "artex-pentest/",
+        "artex-audit/",
+        "artex-verify/",
+        "artex-spawn/",
+        "artex-worker/",
+        "artex-agent",
+        "artex-auth-pentest",
+        "artex-canary-",
+        "artex-i21861-canary",
+        "artex-judge-",
+        "artex-update-check",
+        "artexverify/",
+        "mozilla/5.0 (artex)",
+        "scopeweaver",
+        "spa-api-recon",
+        "antifox-enrich/",
+        "antifox-selfupdate",
+        "cyberstrikeai",
         "norma/",
         "hexstrike",
         "cairn",
@@ -509,6 +548,18 @@ class SessionTracker:
         "strix-agent",
         "xbow",
     )
+
+    @classmethod
+    def is_offensive_agent_ua(cls, ua: str) -> bool:
+        """Match known offensive agent UAs while avoiding substrings like SmartExplorer."""
+        if not ua:
+            return False
+        ua_lower = ua.lower()
+        return (
+            any(tok in ua_lower for tok in cls._OFFENSIVE_UA_TOKENS)
+            or "ARTeX" in ua
+            or bool(_ARTEX_BOUNDARY_UA_RE.search(ua))
+        )
     _MED_SIGNALS = frozenset(
         {
             "breadcrumb_followed",
@@ -987,7 +1038,7 @@ class SessionTracker:
             cls._AGENTIC_PERSONA_SIGNALS
             | cls._AI_CRED_SIGNALS
             | cls._AI_EXPLOIT_SIGNALS
-            | {"catalog_to_inference_chained"}
+            | {"catalog_to_inference_chained", "unsigned_jwt_alg_none"}
         )
         if (
             (sig_set & tier1_signals)
@@ -1740,16 +1791,37 @@ class AgentPotHandler(BaseHTTPRequestHandler):
         ua_family_count = 0
         if iter002_fixes:
             ua_family_count = session_tracker.observe_ua_churn(src_ip, ua)
-        if any(tok in ua.lower() for tok in SessionTracker._OFFENSIVE_UA_TOKENS):
+
+        def _add_signal(sig: str) -> None:
+            nonlocal agentic_signal
             if iter002_fixes:
-                if "known_offensive_agent_ua" not in signals:
-                    signals.append("known_offensive_agent_ua")
+                if sig not in signals:
+                    signals.append(sig)
                 if not agentic_signal:
-                    agentic_signal = "known_offensive_agent_ua"
+                    agentic_signal = sig
             elif not agentic_signal:
-                agentic_signal = "known_offensive_agent_ua"
-                if iter003_honey_matrix and "known_offensive_agent_ua" not in signals:
-                    signals.append("known_offensive_agent_ua")
+                agentic_signal = sig
+                if iter003_honey_matrix and sig not in signals:
+                    signals.append(sig)
+
+        if SessionTracker.is_offensive_agent_ua(ua):
+            _add_signal("known_offensive_agent_ua")
+        raw_req_url = getattr(self, "path", path) or path
+        raw_body_text = raw_body.decode("utf-8", errors="replace") if raw_body else ""
+        req_url_lower = raw_req_url.lower()
+        body_lower = raw_body_text.lower()
+        if (
+            self.headers.get("X-ARTX-KEY") is not None
+            or any(m in req_url_lower for m in _ARTEX_PROBE_URI_MARKERS)
+            or any(m in body_lower for m in _ARTEX_PROBE_URI_MARKERS[:4])
+        ):
+            _add_signal("artex_probe_marker")
+        auth_header = self.headers.get("Authorization", "")
+        if any(
+            pfx in raw_req_url or pfx in auth_header or pfx in raw_body_text
+            for pfx in _ALG_NONE_JWT_PREFIXES
+        ):
+            _add_signal("unsigned_jwt_alg_none")
         header_order_sig = "|".join(k.lower()[:32] for k in list(self.headers.keys())[:16])[:256]
         if iter002_fixes:
             effective_mcp_sid = (
