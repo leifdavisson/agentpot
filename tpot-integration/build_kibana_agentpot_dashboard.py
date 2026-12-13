@@ -465,6 +465,37 @@ def datatable_panel(
     )
 
 
+def tagcloud_panel(
+    panel_id: str,
+    title: str,
+    grid: dict,
+    tag_label: str,
+    tag_field: str,
+    metric_label: str = "Events",
+    size: int = 50,
+    query: str = "",
+    description: str = "",
+) -> tuple[dict, dict]:
+    layer_id = f"l-{panel_id}"
+    cols = {
+        "m1": _count_col(metric_label),
+        "d1": _terms_col(tag_label, tag_field, size, "m1"),
+    }
+    vis_state = {
+        "layerId": layer_id,
+        "layerType": "data",
+        "tagAccessor": "d1",
+        "valueAccessor": "m1",
+        "maxFontSize": 72,
+        "minFontSize": 12,
+        "orientation": "single",
+        "showLabel": True,
+    }
+    return _wrap_panel(
+        panel_id, layer_id, title, "lnsTagcloud", grid, vis_state, cols, ["d1", "m1"], query, description
+    )
+
+
 def build_agentpot_dashboard() -> dict:
     specs = [
         metric_panel(
@@ -792,6 +823,44 @@ def build_agentpot_dashboard() -> dict:
             size=12,
             query="mcp_lifecycle_action: *",
             description="Human-readable Model Context Protocol lifecycle actions across Streamable HTTP and SSE transports (Handshake, Discovery, Resource Collection, Tool Execution, and DELETE /mcp Session Teardown).",
+        ),
+        tagcloud_panel(
+            "p-ag-usernames-cloud",
+            "Top Usernames (Word Cloud)",
+            {"x": 0, "y": 149, "w": 12, "h": 15},
+            "Username",
+            "username.keyword",
+            "Events",
+            size=50,
+            query="username: *",
+            description="Word cloud of attacker-supplied usernames extracted from HTTP Basic Auth, JSON login/signup payloads, form bodies, and query parameters.",
+        ),
+        tagcloud_panel(
+            "p-ag-passwords-cloud",
+            "Top Passwords (Word Cloud)",
+            {"x": 12, "y": 149, "w": 12, "h": 15},
+            "Password",
+            "password.keyword",
+            "Events",
+            size=50,
+            query="password: *",
+            description="Word cloud of attacker-supplied passwords extracted from HTTP Basic Auth, JSON login/signup payloads, form bodies, and query parameters.",
+        ),
+        datatable_panel(
+            "p-ag-prompts-table",
+            "Top LLM Prompts Observed",
+            {"x": 24, "y": 149, "w": 24, "h": 15},
+            [
+                ("Prompt Preview", "llm_prompt_preview.keyword", 25),
+                ("Target Model", "llm_model.keyword", 3),
+            ],
+            [
+                ("Events", "count", "___records___"),
+                ("Unique IPs", "unique_count", "src_ip.keyword"),
+            ],
+            query="llm_prompt_preview: *",
+            missing_bucket_all=True,
+            description="Ranked data table of actual incoming LLM prompts (normalized <=240-char preview) paired with target model, event count, and unique source IPs.",
         ),
     ]
 

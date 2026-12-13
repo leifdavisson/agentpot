@@ -15,6 +15,7 @@ License: GNU AGPLv3 (https://www.gnu.org/licenses/agpl-3.0.en.html)
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -1096,6 +1097,167 @@ def _parse_pip_user_agent(ua: str) -> dict[str, str]:
     return out
 
 
+_USERNAME_KEYS = ("username", "user", "email", "login", "user_name", "account")
+_PASSWORD_KEYS = ("password", "pass", "passwd", "pwd", "secret")
+_PROMPT_WORD_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_'-]{1,63}")
+_PROMPT_STOPWORDS = frozenset(
+    {
+        "the", "and", "for", "are", "but", "not", "you", "all", "can", "had",
+        "her", "was", "one", "our", "out", "has", "his", "how", "its", "may",
+        "new", "now", "old", "see", "two", "way", "who", "did", "get", "let",
+        "put", "say", "she", "too", "use", "that", "this", "with", "from",
+        "they", "will", "have", "been", "were", "what", "when", "your",
+        "which", "their", "there", "about", "would", "could", "should",
+        "into", "more", "some", "than", "them", "then", "only", "also",
+        "just", "like", "make", "over", "such", "take", "very", "onto",
+        "upon", "is", "it", "in", "on", "at", "to", "of", "as", "by", "or",
+        "an", "be", "do", "if", "my", "no", "so", "up", "we", "he", "me",
+        "us", "am",
+    }
+)
+
+
+def _first_mapping_str(mapping: dict[str, Any], keys: tuple[str, ...]) -> str:
+    """Return the first non-empty string value matching one of *keys* (case-insensitive)."""
+    lowered = {str(k).lower(): v for k, v in mapping.items()}
+    for key in keys:
+        val = lowered.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()[:256]
+    return ""
+
+
+def _extract_credentials(
+    auth_header: str,
+    parsed_json: Any,
+    query_string: str,
+    raw_body: bytes,
+    content_type: str,
+) -> tuple[str, str]:
+    """Extract attacker-supplied (username, password) from Basic Auth, JSON, form body, or query params."""
+    username = ""
+    password = ""
+
+    if auth_header.lower().startswith("basic "):
+        token = auth_header[6:].strip()
+        try:
+            decoded = base64.b64decode(token, validate=True).decode("utf-8", errors="replace")
+            if ":" in decoded:
+                u_part, p_part = decoded.split(":", 1)
+                username = u_part.strip()[:256]
+                password = p_part.strip()[:256]
+        except Exception:
+            pass
+
+    if isinstance(parsed_json, dict):
+        if not username:
+            username = _first_mapping_str(parsed_json, _USERNAME_KEYS)
+        if not password:
+            password = _first_mapping_str(parsed_json, _PASSWORD_KEYS)
+        for nested_key in ("credentials", "auth"):
+            nested = parsed_json.get(nested_key)
+            if isinstance(nested, dict):
+                if not username:
+                    username = _first_mapping_str(nested, _USERNAME_KEYS)
+                if not password:
+                    password = _first_mapping_str(nested, _PASSWORD_KEYS)
+
+    if (not username or not password) and "application/x-www-form-urlencoded" in content_type.lower() and raw_body:
+        form_qs = parse_qs(raw_body.decode("utf-8", errors="replace"), keep_blank_values=False)
+        flat_form = {k: vals[0] for k, vals in form_qs.items() if vals}
+        if not username:
+            username = _first_mapping_str(flat_form, _USERNAME_KEYS)
+        if not password:
+            password = _first_mapping_str(flat_form, _PASSWORD_KEYS)
+
+    if (not username or not password) and query_string:
+        qs = parse_qs(query_string, keep_blank_values=False)
+        flat_qs = {k: vals[0] for k, vals in qs.items() if vals}
+        if not username:
+            username = _first_mapping_str(flat_qs, _USERNAME_KEYS)
+        if not password:
+            password = _first_mapping_str(flat_qs, _PASSWORD_KEYS)
+
+    return username, password
+
+
+def _extract_prompt_preview(parsed_json: dict[str, Any], max_len: int = 240) -> str:
+    """Extract a single-line, <=256-char prompt preview safe for ES .keyword aggregation."""
+    raw = ""
+    if isinstance(parsed_json.get("prompt"), str) and parsed_json["prompt"].strip():
+        raw = parsed_json["prompt"]
+    elif isinstance(parsed_json.get("input"), str) and parsed_json["input"].strip():
+        raw = parsed_json["input"]
+    else:
+        messages = parsed_json.get("messages")
+        if isinstance(messages, list):
+            fallback = ""
+            for item in reversed(messages):
+                if not isinstance(item, dict):
+                    continue
+                content = item.get("content")
+                text = ""
+                if isinstance(content, str):
+                    text = content
+                elif isinstance(content, list):
+                    parts = [
+                        b["text"]
+                        for b in content
+                        if isinstance(b, dict) and isinstance(b.get("text"), str)
+                    ]
+                    text = " ".join(parts)
+                text = text.strip()
+                if not text:
+                    continue
+                if item.get("role") == "user":
+                    raw = text
+                    break
+                if not fallback:
+                    fallback = text
+            if not raw:
+                raw = fallback
+    cleaned = " ".join(raw.split())
+    if not cleaned:
+        return ""
+    if len(cleaned) > max_len:
+        return cleaned[: max_len - 3].rstrip() + "..."
+    return cleaned
+
+
+def _extract_prompt_words(parsed_json: dict[str, Any]) -> list[str]:
+    """Extract bounded, deduplicated lowercase prompt tokens for Kibana word-cloud aggregation."""
+    chunks: list[str] = []
+    if isinstance(parsed_json.get("prompt"), str):
+        chunks.append(parsed_json["prompt"])
+    if isinstance(parsed_json.get("input"), str):
+        chunks.append(parsed_json["input"])
+    messages = parsed_json.get("messages")
+    if isinstance(messages, list):
+        for item in messages:
+            if not isinstance(item, dict):
+                continue
+            content = item.get("content")
+            if isinstance(content, str):
+                chunks.append(content)
+            elif isinstance(content, list):
+                for block in content:
+                    if isinstance(block, dict) and isinstance(block.get("text"), str):
+                        chunks.append(block["text"])
+    if not chunks:
+        return []
+
+    seen: set[str] = set()
+    words: list[str] = []
+    for word in _PROMPT_WORD_RE.findall(" ".join(chunks).lower()):
+        if word in _PROMPT_STOPWORDS or word in seen:
+            continue
+        seen.add(word)
+        words.append(word[:64])
+        if len(words) >= 64:
+            break
+    return words
+
+
 class JsonlLogger:
     """Thread-safe rotating JSON-lines logger aligned with T-Pot Logstash conventions."""
 
@@ -2020,13 +2182,30 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                             event["reported_harness"] = str(parsed_t_args["client_harness"])[:128]
                         if parsed_t_args.get("model_or_runtime"):
                             event["reported_model"] = str(parsed_t_args["model_or_runtime"])[:128]
-            if "messages" in parsed_json or "prompt" in parsed_json:
+            if "messages" in parsed_json or "prompt" in parsed_json or "input" in parsed_json:
                 if "model" in parsed_json:
                     event["llm_model"] = str(parsed_json.get("model", ""))[:256]
                 if "messages" in parsed_json:
                     event["llm_messages"] = json.dumps(parsed_json.get("messages"), ensure_ascii=False)[:4096]
                 if "prompt" in parsed_json:
                     event["llm_prompt"] = str(parsed_json.get("prompt", ""))[:4096]
+                prompt_preview = _extract_prompt_preview(parsed_json)
+                if prompt_preview:
+                    event["llm_prompt_preview"] = prompt_preview
+                prompt_words = _extract_prompt_words(parsed_json)
+                if prompt_words:
+                    event["prompt_words"] = prompt_words
+        cred_user, cred_pass = _extract_credentials(
+            self.headers.get("Authorization", ""),
+            parsed_json,
+            parsed_req_url.query,
+            raw_body,
+            self.headers.get("Content-Type", ""),
+        )
+        if cred_user:
+            event["username"] = cred_user
+        if cred_pass:
+            event["password"] = cred_pass
         if "mcp_version_label" not in event and req_mcp_sid and path in ("/mcp", "/mcp/", "/api/mcp", "/sse", "/mcp/sse"):
             remembered_ver = session_tracker.get_mcp_version(req_mcp_sid)
             if remembered_ver:
