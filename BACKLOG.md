@@ -55,9 +55,9 @@ This backlog tracks deferred features, decoy surfaces, and operational initiativ
 - **Safety Constraints**: Full OPSEC scrub of logs/dashboards, [GNU AGPLv3](https://www.gnu.org/licenses/agpl-3.0.en.html) license headers verified, zero hardcoded credentials or LAN IPs.
 
 ## 9. Dependency & Base Image Maintenance (Dependabot)
-- **Status**: Queued (open Dependabot PRs)
+- **Status**: Completed (`8833045`, `e2953f2`)
 - **Scope**:
-  - **PR [#1](https://github.com/leifdavisson/agentpot/pull/1)**: Bump [Alpine Linux](https://alpinelinux.org/) base image from `3.23` to `3.25` in `/docker/agentpot`.
-  - **PR [#2](https://github.com/leifdavisson/agentpot/pull/2)**: Bump `github-actions` workflow dependency group (10 updates).
+  - **PR [#1](https://github.com/leifdavisson/agentpot/pull/1)**: Bumped [Alpine Linux](https://alpinelinux.org/) base image from `3.23` to `3.25` in `/docker/agentpot` (merged).
+  - **PR [#2](https://github.com/leifdavisson/agentpot/pull/2)**: Bumped `github-actions` workflow dependency group (10 updates, merged).
 - **Gate 2 / Activation Criteria**: Next scheduled maintenance window or pre-release sweep; rebuild `/docker/agentpot` locally and re-verify container image size (`<= 50 MiB`), Python stdlib compatibility, and unit tests before merging.
 - **Safety Constraints**: Verify Gate 3 budgets (`<5 ms` p95 latency, `<30 MiB` RSS, `0` pip dependencies) and clean CI runs on both PRs before merging into `main`.
