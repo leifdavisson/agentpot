@@ -498,6 +498,7 @@ def tagcloud_panel(
 
 def build_agentpot_dashboard() -> dict:
     specs = [
+        # Row 1 (y=0, h=7): Top-line KPI cards
         metric_panel(
             "p-ag-total",
             "AgentPot Total Events",
@@ -549,6 +550,7 @@ def build_agentpot_dashboard() -> dict:
             query='jsonrpc_method.keyword: "tools/call"',
             description="Number of Model Context Protocol (MCP) tools/call attempts where a client tried to invoke a decoy tool.",
         ),
+        # Row 2 (y=7, h=14): Activity over time + All agentic signals
         timeline_panel(
             "p-ag-time",
             "AgentPot Activity Over Time (by Path)",
@@ -556,7 +558,7 @@ def build_agentpot_dashboard() -> dict:
             "Path",
             "path.keyword",
             split_size=8,
-            description="Time-series volume of incoming probes broken down by targeted endpoint path.",
+            description="Time-series volume of incoming probes across all 6 AI/agent service ports broken down by targeted endpoint path.",
         ),
         hbar_panel(
             "p-ag-signals-bar",
@@ -567,34 +569,147 @@ def build_agentpot_dashboard() -> dict:
             "Events",
             size=25,
             description=(
-                "All behavioral and exploit signals fired across agentic_signals.keyword (plural array, preserving "
-                "secondary signals such as canary_token_replayed when paired with litellm_key_probe or MCP hints)."
+                "All behavioral, canary, and exploit signals fired across agentic_signals.keyword (plural array covering "
+                "MCP, Ollama, Open WebUI, LiteLLM, n8n, OpenClaw WS/exec, Vite, and prosumer dotfile traps while preserving "
+                "secondary signals such as canary_token_replayed)."
+            ),
+        ),
+        # Row 3 (y=21, h=14): Signal-to-Noise triage, verdicts, and attacker personas
+        hbar_panel(
+            "p-ag-signal-tier",
+            "Signal-to-Noise Triage Tier",
+            {"x": 0, "y": 21, "w": 16, "h": 14},
+            "Signal Tier",
+            "signal_tier.keyword",
+            "Events",
+            size=6,
+            description=(
+                "Normalized SNR triage tier: tier1_confirmed_ai (agentic/canary/MCP/AI-cred/AI-RCE/n8n/OpenClaw/"
+                "Ollama-mutation traps), tier2_ai_targeted (AI/LLM/MCP/n8n/OpenClaw discovery & AI-UI LFI), and "
+                "tier3_generic_noise (commodity scans, TLS/binary, and proxy probes)."
             ),
         ),
         hbar_panel(
-            "p-ag-methods",
-            "MCP JSON-RPC Methods Observed",
-            {"x": 0, "y": 21, "w": 24, "h": 14},
-            "JSON-RPC Method",
-            "jsonrpc_method.keyword",
-            "Calls",
-            size=10,
-            description="MCP protocol lifecycle methods received on POST /mcp (initialize, notifications/initialized, tools/list, tools/call).",
+            "p-ag-verdict",
+            "Intent Verdict (4-State High-SNR Ladder)",
+            {"x": 16, "y": 21, "w": 16, "h": 14},
+            "Intent Verdict",
+            "intent_verdict.keyword",
+            "Events",
+            size=6,
+            description=(
+                "4-state verdict ladder: malicious_agent (exploits, credential/dotfile traps, inference abuse, canary replay, "
+                "robots Disallow violation), suspicious_ai_recon (focused MCP/LLM/RAG/n8n/OpenClaw/JS recon), "
+                "benign_crawler (verified research/ASM indexers & compliant bots), and other_automated."
+            ),
         ),
         hbar_panel(
-            "p-ag-tool-names",
-            "Targeted Decoy MCP Tools",
-            {"x": 24, "y": 21, "w": 24, "h": 14},
-            "Tool Name",
-            "tool_name.keyword",
-            "Calls",
-            size=10,
-            description="Which decoy MCP tools callers attempted to invoke (read_config, run_diagnostics, query_internal_db, list_cloud_buckets, issue_staging_token).",
+            "p-ag-personas",
+            "Attacker Personas (Refined Intent Taxonomy)",
+            {"x": 32, "y": 21, "w": 16, "h": 14},
+            "Attacker Persona",
+            "attacker_persona.keyword",
+            "Events",
+            size=12,
+            description=(
+                "Classifies callers into actionable personas: autonomous_ai_agent, ai_platform_exploiter, "
+                "ai_cred_harvester, llm_inference_hijacker, mcp_tool_seeker, rag_vector_dumper, "
+                "headless_js_crawler, web_exploit_scanner, benign_indexer, and generic_scanner."
+            ),
         ),
+        # Row 4 (y=35, h=14): Behavioral subtypes, exploit families, and replayed canary surfaces
+        hbar_panel(
+            "p-ag-subtype",
+            "Traffic Subtype Breakdown (12-Way Taxonomy)",
+            {"x": 0, "y": 35, "w": 16, "h": 14},
+            "Traffic Subtype",
+            "traffic_subtype.keyword",
+            "Events",
+            size=15,
+            description=(
+                "12-way orthogonal behavioral breakdown separating ai_inference_hijacker, ai_cred_harvester, "
+                "exploit_probe, headless_browser_recon, ua_rotating_scanner, mcp_or_api_discoverer, "
+                "wordlist_vuln_scanner, asm_or_internet_survey, banner_grabber, tls_or_binary_probe, "
+                "http_proxy_probe, and unclassified_web_probe."
+            ),
+        ),
+        hbar_panel(
+            "p-ag-exploit-class",
+            "Exploit Sub-Classes (AI Platform vs. Commodity LFI)",
+            {"x": 16, "y": 35, "w": 16, "h": 14},
+            "Exploit Class",
+            "exploit_class.keyword",
+            "Exploit Hits",
+            size=8,
+            query="exploit_class: *",
+            description=(
+                "Decomposes exploit traffic into 6 actionable families: ai_platform_rce_ssrf (LiteLLM/Open WebUI/Triton/"
+                "n8n/OpenClaw/Ollama mutation), ai_auth_takeover (Open WebUI signup/signin/config-export & n8n login), "
+                "cloud_and_ai_secret_lfi, ai_ui_and_devserver_lfi (Gradio/MLflow/Vite/Next/Nuxt), "
+                "framework_proto_rce (RSC Flight & Vite /@id/__vite-browser-external RCE), and commodity_os_cms_lfi."
+            ),
+        ),
+        hbar_panel(
+            "p-ag-canary-surfaces",
+            "Replayed Honey-Key & Canary Trap Surfaces",
+            {"x": 32, "y": 35, "w": 16, "h": 14},
+            "Canary Surface",
+            "canary_surface.keyword",
+            "Replays",
+            size=15,
+            query="canary_surface: *",
+            description=(
+                "Which decoy credential files had their issued CanaryTracker tokens stolen and replayed across HTTP, "
+                "MCP, n8n, or OpenClaw WebSocket sessions (openclaw_config_trap, n8n_config_trap, hf_token_trap, "
+                "claude_credentials_trap, codex_auth_trap, ai_stack_dotenv, cursor_mcp_json)."
+            ),
+        ),
+        # Row 5 (y=49, h=14): Service ports, HTTP/WS response codes, and GeoIP countries
+        hbar_panel(
+            "p-ag-ports",
+            "Targeted AI Service Ports (3000 / 4000 / 5678 / 8000 / 11434 / 18789)",
+            {"x": 0, "y": 49, "w": 16, "h": 14},
+            "Destination Port",
+            "dest_port",
+            "Events",
+            size=10,
+            data_type="number",
+            description=(
+                "Traffic split across emulated AI & agent service ports: 3000 (MCP / Open WebUI), 4000 (LiteLLM Proxy), "
+                "5678 (n8n Workflows), 8000 (ChromaDB / vLLM / FastMCP), 11434 (Ollama), and 18789 (OpenClaw Gateway HTTP + WS)."
+            ),
+        ),
+        hbar_panel(
+            "p-ag-status-codes",
+            "HTTP & WebSocket Response Codes (101 / 200 / 401 / 403 / 404 / 501)",
+            {"x": 16, "y": 49, "w": 16, "h": 14},
+            "Status Code",
+            "status_code",
+            "Events",
+            size=15,
+            data_type="number",
+            description=(
+                "Breakdown of response codes across all 6 ports: 101 (OpenClaw WebSocket upgrade), 200 (decoy hits), "
+                "202/204 (MCP notifications/teardown & OPTIONS), 400 (TLS/malformed & Open WebUI login rejection), "
+                "401 (authentic LiteLLM/Open WebUI export/n8n/OpenClaw auth rejection), 403 (canary escalation, signup "
+                "disabled, Ollama mutation blocked), 404 (unmapped probes & n8n webhooks), 405, and 501/505 (CONNECT/binary)."
+            ),
+        ),
+        hbar_panel(
+            "p-ag-countries",
+            "Top Source Countries (WAN GeoIP)",
+            {"x": 32, "y": 49, "w": 16, "h": 14},
+            "Country",
+            "geoip.country_name.keyword",
+            "Events",
+            size=12,
+            description="GeoIP country breakdown for external WAN source IPs across all AgentPot ports.",
+        ),
+        # Row 6 (y=63, h=15): Top offending IPs and targeted paths + wire header signatures
         datatable_panel(
             "p-ag-ip-table",
             "Top Offending Source IPs (AgentPot)",
-            {"x": 0, "y": 35, "w": 24, "h": 15},
+            {"x": 0, "y": 63, "w": 24, "h": 15},
             [
                 ("Source IP", "src_ip.keyword", 25),
                 ("Actor Class", "actor_class.keyword", 1),
@@ -609,7 +724,7 @@ def build_agentpot_dashboard() -> dict:
         datatable_panel(
             "p-ag-paths-table",
             "Targeted Paths & Header-Order Signatures",
-            {"x": 24, "y": 35, "w": 24, "h": 15},
+            {"x": 24, "y": 63, "w": 24, "h": 15},
             [
                 ("Path", "path.keyword", 25),
                 ("HTTP Method", "method.keyword", 2),
@@ -624,126 +739,11 @@ def build_agentpot_dashboard() -> dict:
                 "which fingerprints HTTP libraries like Go-http-client, python-httpx, or curl even when User-Agent is spoofed."
             ),
         ),
-        datatable_panel(
-            "p-ag-self-id-table",
-            "Self-Identified Harnesses & Models (MCP / Debug Session)",
-            {"x": 0, "y": 50, "w": 24, "h": 15},
-            [
-                ("Reported Harness", "reported_harness.keyword", 20),
-                ("Reported Model", "reported_model.keyword", 3),
-            ],
-            [("Events", "count", "___records___")],
-            description=(
-                "Caller framework and LLM model names voluntarily reported via compliance-by-schema audit fields "
-                "on MCP issue_staging_token or POST /api/v1/debug/session."
-            ),
-        ),
-        datatable_panel(
-            "p-ag-pip-table",
-            "Attacker Container Fingerprints (pip User-Agent Trap)",
-            {"x": 24, "y": 50, "w": 24, "h": 15},
-            [
-                ("Distro", "pip_distro.keyword", 20),
-                ("Python", "pip_python.keyword", 3),
-                ("Kernel", "pip_kernel.keyword", 2),
-            ],
-            [
-                ("Probes", "count", "___records___"),
-                ("Unique IPs", "unique_count", "src_ip.keyword"),
-            ],
-            description=(
-                "Passive container OS, Python version, and Linux kernel fingerprints extracted from pip's automatic "
-                "JSON User-Agent when an agent probes AgentPot's harmless 404 /simple/ package mirror."
-            ),
-        ),
-        hbar_panel(
-            "p-ag-ports",
-            "Targeted AI Service Ports (3000 / 4000 / 5678 / 8000 / 11434 / 18789)",
-            {"x": 0, "y": 65, "w": 24, "h": 14},
-            "Destination Port",
-            "dest_port",
-            "Events",
-            size=10,
-            data_type="number",
-            description=(
-                "Traffic split across emulated AI & agent service ports: 3000 (MCP / Open WebUI), 4000 (LiteLLM Proxy), "
-                "5678 (n8n Workflows), 8000 (ChromaDB / vLLM / FastMCP), 11434 (Ollama), and 18789 (OpenClaw Gateway HTTP + WS)."
-            ),
-        ),
-        hbar_panel(
-            "p-ag-personas",
-            "Attacker Personas (Refined Intent Taxonomy)",
-            {"x": 24, "y": 65, "w": 24, "h": 14},
-            "Attacker Persona",
-            "attacker_persona.keyword",
-            "Events",
-            size=12,
-            description=(
-                "Classifies callers into actionable personas: autonomous_ai_agent, ai_platform_exploiter, "
-                "ai_cred_harvester, llm_inference_hijacker, mcp_tool_seeker, rag_vector_dumper, "
-                "headless_js_crawler, web_exploit_scanner, benign_indexer, and generic_scanner."
-            ),
-        ),
-        hbar_panel(
-            "p-ag-verdict",
-            "Intent Verdict (4-State High-SNR Ladder)",
-            {"x": 0, "y": 79, "w": 24, "h": 14},
-            "Intent Verdict",
-            "intent_verdict.keyword",
-            "Events",
-            size=6,
-            description=(
-                "4-state verdict ladder: malicious_agent (exploits, credential/env traps, inference abuse, canary replay, "
-                "robots Disallow violation), suspicious_ai_recon (focused MCP/LLM/RAG/JS reconnaissance), "
-                "benign_crawler (verified research/ASM indexers & compliant bots), and other_automated (generic scans)."
-            ),
-        ),
-        hbar_panel(
-            "p-ag-countries",
-            "Top Source Countries (WAN GeoIP)",
-            {"x": 24, "y": 79, "w": 24, "h": 14},
-            "Country",
-            "geoip.country_name.keyword",
-            "Events",
-            size=12,
-            description="GeoIP country breakdown for external WAN source IPs across all AgentPot ports.",
-        ),
-        hbar_panel(
-            "p-ag-uachurn",
-            "Multi-Tool UA Churn IPs (ARTEX-Style Bursts)",
-            {"x": 0, "y": 93, "w": 16, "h": 14},
-            "Source IP",
-            "src_ip.keyword",
-            "Churn Events",
-            size=10,
-            query="ua_churn: true",
-            description="Source IPs rotating >= 3 distinct User-Agents within a 300s window (passive ARTEX multi-tool planner indicator).",
-        ),
-        hbar_panel(
-            "p-ag-exploits",
-            "AI Platform, n8n, OpenClaw, Triton & Ghost-Tool Probes",
-            {"x": 16, "y": 93, "w": 16, "h": 14},
-            "Signal",
-            "agentic_signals.keyword",
-            "Hits",
-            size=15,
-            query=(
-                "agentic_signals.keyword: ("
-                "litellm_transform_ssrf_probe or openwebui_code_exec_probe or openwebui_signup_probe or "
-                "triton_model_load_probe or n8n_auth_probe or n8n_workflow_exec_probe or "
-                "openclaw_ws_session or openclaw_exec_probe or ollama_model_mutation_probe or rsc_exploit_probe or ghost_tool_invoked or mcp_resource_read"
-                ")"
-            ),
-            description=(
-                "Targeted AI platform & agent abuse probes: LiteLLM SSRF, Open WebUI RCE & signup, n8n login & workflow "
-                "exec, OpenClaw WS RPC & system.run/node.invoke, Ollama model mutation, Triton model loads, RSC Flight, "
-                "ghost tools, and MCP resource reads."
-            ),
-        ),
+        # Row 7 (y=78, h=14): MCP protocol generations, targeted tools, and OpenClaw WS RPC
         datatable_panel(
             "p-ag-mcpver",
             "Passive MCP Protocol Generations & Client Behavior",
-            {"x": 32, "y": 93, "w": 16, "h": 14},
+            {"x": 0, "y": 78, "w": 16, "h": 14},
             [
                 ("MCP Spec Generation", "mcp_version_label.keyword", 8),
                 ("Lifecycle Action", "mcp_lifecycle_action.keyword", 4),
@@ -755,159 +755,19 @@ def build_agentpot_dashboard() -> dict:
             description="Non-verdict passive MCP protocol generation labels (Legacy HTTP+SSE vs. Streamable HTTP/OAuth 2.1 vs. Structured Output vs. Async Tasks/Teardown) paired with live lifecycle actions and reported clientInfo.",
         ),
         hbar_panel(
-            "p-ag-subtype",
-            "Traffic Subtype Breakdown (12-Way Taxonomy)",
-            {"x": 0, "y": 107, "w": 16, "h": 14},
-            "Traffic Subtype",
-            "traffic_subtype.keyword",
-            "Events",
-            size=15,
-            description=(
-                "12-way orthogonal behavioral breakdown separating ai_inference_hijacker, ai_cred_harvester, "
-                "exploit_probe, headless_browser_recon, ua_rotating_scanner, mcp_or_api_discoverer, "
-                "wordlist_vuln_scanner, asm_or_internet_survey, banner_grabber, tls_or_binary_probe, "
-                "http_proxy_probe, and unclassified_web_probe."
-            ),
-        ),
-        hbar_panel(
-            "p-ag-llm-models",
-            "LLMjacker Target Models & Inference Probes",
-            {"x": 16, "y": 107, "w": 16, "h": 14},
-            "Target Model",
-            "llm_model.keyword",
-            "Prompts",
+            "p-ag-tool-names",
+            "Targeted Decoy MCP Tools",
+            {"x": 16, "y": 78, "w": 16, "h": 14},
+            "Tool Name",
+            "tool_name.keyword",
+            "Calls",
             size=10,
-            query="llm_model: *",
-            description="Model IDs targeted by LLM inference probes on /api/chat, /api/generate, and /v1/chat/completions.",
-        ),
-        hbar_panel(
-            "p-ag-iter005",
-            "AI Credential LFI, Chaining & Exploit Signals",
-            {"x": 32, "y": 107, "w": 16, "h": 14},
-            "AI Signal",
-            "agentic_signals.keyword",
-            "Hits",
-            size=15,
-            query=(
-                "agentic_signals.keyword: ("
-                "ai_cred_traversal_probe or ai_stack_env_probe or cloud_secret_traversal_probe or "
-                "catalog_to_inference_chained or litellm_transform_ssrf_probe or "
-                "openwebui_code_exec_probe or openwebui_signup_probe or "
-                "n8n_auth_probe or n8n_workflow_exec_probe or openclaw_ws_session or openclaw_exec_probe or ollama_model_mutation_probe"
-                ")"
-            ),
-            description=(
-                "High-confidence AI credential & platform signals (.claude/.codex/.openclaw/.n8n/HuggingFace traps, "
-                "AI-stack .env, Cloud/NAS creds, catalog->inference chaining, LiteLLM SSRF, Open WebUI, n8n, OpenClaw, "
-                "and Ollama mutation) without commodity win.ini noise."
-            ),
-        ),
-        hbar_panel(
-            "p-ag-signal-tier",
-            "Signal-to-Noise Triage Tier",
-            {"x": 0, "y": 121, "w": 24, "h": 14},
-            "Signal Tier",
-            "signal_tier.keyword",
-            "Events",
-            size=6,
-            description="Normalized SNR triage tier: tier1_confirmed_ai (confirmed agentic/canary/MCP/AI-cred/AI-RCE traps), tier2_ai_targeted (AI/LLM/MCP endpoints & AI-UI LFI), and tier3_generic_noise (commodity scanner background radiation).",
-        ),
-        hbar_panel(
-            "p-ag-llm-probes",
-            "LLM Verification & Probe Types",
-            {"x": 24, "y": 121, "w": 24, "h": 14},
-            "LLM Probe Type",
-            "llm_probe_type.keyword",
-            "Requests",
-            size=8,
-            query="llm_probe_type: *",
-            description="Structured classification of LLM inference probes: tool_call_probe (OpenAI tools/function-calling checks), identity_math_check (anti-honeypot arithmetic/identity challenges), context_padding_probe, liveness_ping, and substantive_prompt.",
-        ),
-        hbar_panel(
-            "p-ag-exploit-class",
-            "Exploit Sub-Classes (AI Platform vs. Commodity LFI)",
-            {"x": 0, "y": 135, "w": 24, "h": 14},
-            "Exploit Class",
-            "exploit_class.keyword",
-            "Exploit Hits",
-            size=8,
-            query="exploit_class: *",
-            description=(
-                "Decomposes exploit traffic into 6 actionable families: ai_platform_rce_ssrf (LiteLLM/Open WebUI/Triton/"
-                "n8n/OpenClaw/Ollama mutation), ai_auth_takeover (Open WebUI signup/signin/config-export & n8n login), "
-                "cloud_and_ai_secret_lfi, ai_ui_and_devserver_lfi (Gradio/MLflow/Vite/Next/Nuxt), "
-                "framework_proto_rce (RSC Flight & Vite /@id/__vite-browser-external RCE), and commodity_os_cms_lfi."
-            ),
-        ),
-        hbar_panel(
-            "p-ag-mcp-actions",
-            "MCP Lifecycle Actions Observed",
-            {"x": 24, "y": 135, "w": 24, "h": 14},
-            "MCP Action",
-            "mcp_lifecycle_action.keyword",
-            "Events",
-            size=12,
-            query="mcp_lifecycle_action: *",
-            description="Human-readable Model Context Protocol lifecycle actions across Streamable HTTP and SSE transports (Handshake, Discovery, Resource Collection, Tool Execution, and DELETE /mcp Session Teardown).",
-        ),
-        tagcloud_panel(
-            "p-ag-usernames-cloud",
-            "Top Usernames (Word Cloud)",
-            {"x": 0, "y": 149, "w": 12, "h": 15},
-            "Username",
-            "username.keyword",
-            "Events",
-            size=50,
-            query="username: *",
-            description="Word cloud of attacker-supplied usernames extracted from HTTP Basic Auth, JSON login/signup payloads, form bodies, and query parameters.",
-        ),
-        tagcloud_panel(
-            "p-ag-passwords-cloud",
-            "Top Passwords (Word Cloud)",
-            {"x": 12, "y": 149, "w": 12, "h": 15},
-            "Password",
-            "password.keyword",
-            "Events",
-            size=50,
-            query="password: *",
-            description="Word cloud of attacker-supplied passwords extracted from HTTP Basic Auth, JSON login/signup payloads, form bodies, and query parameters.",
-        ),
-        datatable_panel(
-            "p-ag-prompts-table",
-            "Top LLM Prompts Observed",
-            {"x": 24, "y": 149, "w": 24, "h": 15},
-            [
-                ("Prompt Preview", "llm_prompt_preview.keyword", 25),
-                ("Target Model", "llm_model.keyword", 3),
-            ],
-            [
-                ("Events", "count", "___records___"),
-                ("Unique IPs", "unique_count", "src_ip.keyword"),
-            ],
-            query="llm_prompt_preview: *",
-            missing_bucket_all=True,
-            description="Ranked data table of actual incoming LLM prompts (normalized <=240-char preview) paired with target model, event count, and unique source IPs.",
-        ),
-        hbar_panel(
-            "p-ag-status-codes",
-            "HTTP & WebSocket Response Codes (101 / 200 / 401 / 403 / 404 / 501)",
-            {"x": 0, "y": 164, "w": 16, "h": 15},
-            "Status Code",
-            "status_code",
-            "Events",
-            size=15,
-            data_type="number",
-            description=(
-                "Breakdown of response codes across all 6 ports: 101 (OpenClaw WebSocket upgrade), 200 (decoy hits), "
-                "202/204 (MCP notifications/teardown & OPTIONS), 400 (TLS/malformed & Open WebUI login rejection), "
-                "401 (authentic LiteLLM/Open WebUI export/n8n/OpenClaw auth rejection), 403 (canary escalation, signup "
-                "disabled, Ollama mutation blocked), 404 (unmapped probes & n8n webhooks), 405, and 501/505 (CONNECT/binary)."
-            ),
+            description="Which decoy MCP tools callers attempted to invoke (read_config, run_diagnostics, query_internal_db, list_cloud_buckets, issue_staging_token).",
         ),
         datatable_panel(
             "p-ag-openclaw-rpc",
             "OpenClaw Gateway WebSocket RPC (:18789)",
-            {"x": 16, "y": 164, "w": 16, "h": 15},
+            {"x": 32, "y": 78, "w": 16, "h": 14},
             [
                 ("RPC Method", "openclaw_rpc_method.keyword", 15),
                 ("Client Harness", "mcp_client_name.keyword", 4),
@@ -924,20 +784,78 @@ def build_agentpot_dashboard() -> dict:
                 "chat.send, agent, models.list, sessions.list, and passively rejected system.run/node.invoke/exec probes)."
             ),
         ),
+        # Row 8 (y=92, h=14): LLMjacker models, verification probes, and UA churn
         hbar_panel(
-            "p-ag-canary-surfaces",
-            "Replayed Honey-Key & Canary Trap Surfaces",
-            {"x": 32, "y": 164, "w": 16, "h": 15},
-            "Canary Surface",
-            "canary_surface.keyword",
-            "Replays",
-            size=15,
-            query="canary_surface: *",
-            description=(
-                "Which decoy credential files had their issued CanaryTracker tokens stolen and replayed across HTTP, "
-                "MCP, n8n, or OpenClaw WebSocket sessions (openclaw_config_trap, n8n_config_trap, hf_token_trap, "
-                "claude_credentials_trap, codex_auth_trap, ai_stack_dotenv, cursor_mcp_json)."
-            ),
+            "p-ag-llm-models",
+            "LLMjacker Target Models & Inference Probes",
+            {"x": 0, "y": 92, "w": 16, "h": 14},
+            "Target Model",
+            "llm_model.keyword",
+            "Prompts",
+            size=10,
+            query="llm_model: *",
+            description="Model IDs targeted by LLM inference & embedding probes on /api/chat, /api/generate, /api/embed, and /v1/chat/completions (llama3.3:70b, qwen2.5-coder:32b, nomic-embed-text:latest).",
+        ),
+        hbar_panel(
+            "p-ag-llm-probes",
+            "LLM Verification & Probe Types",
+            {"x": 16, "y": 92, "w": 16, "h": 14},
+            "LLM Probe Type",
+            "llm_probe_type.keyword",
+            "Requests",
+            size=8,
+            query="llm_probe_type: *",
+            description="Structured classification of LLM inference probes: tool_call_probe (OpenAI tools/function-calling checks), identity_math_check (anti-honeypot arithmetic/identity challenges), context_padding_probe, liveness_ping, and substantive_prompt.",
+        ),
+        hbar_panel(
+            "p-ag-uachurn",
+            "Multi-Tool UA Churn IPs (ARTEX-Style Bursts)",
+            {"x": 32, "y": 92, "w": 16, "h": 14},
+            "Source IP",
+            "src_ip.keyword",
+            "Churn Events",
+            size=10,
+            query="ua_churn: true",
+            description="Source IPs rotating >= 3 distinct User-Agents within a 300s window (passive ARTEX multi-tool planner indicator).",
+        ),
+        # Row 9 (y=106, h=15): Credential word clouds and top LLM prompts
+        tagcloud_panel(
+            "p-ag-usernames-cloud",
+            "Top Usernames (Word Cloud)",
+            {"x": 0, "y": 106, "w": 12, "h": 15},
+            "Username",
+            "username.keyword",
+            "Events",
+            size=50,
+            query="username: *",
+            description="Word cloud of attacker-supplied usernames extracted from HTTP Basic Auth, n8n /rest/login, Open WebUI /api/v1/auths/signin|signup, OpenClaw WS auth, form bodies, and query parameters.",
+        ),
+        tagcloud_panel(
+            "p-ag-passwords-cloud",
+            "Top Passwords (Word Cloud)",
+            {"x": 12, "y": 106, "w": 12, "h": 15},
+            "Password",
+            "password.keyword",
+            "Events",
+            size=50,
+            query="password: *",
+            description="Word cloud of attacker-supplied passwords extracted from HTTP Basic Auth, n8n /rest/login, Open WebUI /api/v1/auths/signin|signup, OpenClaw WS auth, form bodies, and query parameters.",
+        ),
+        datatable_panel(
+            "p-ag-prompts-table",
+            "Top LLM Prompts Observed",
+            {"x": 24, "y": 106, "w": 24, "h": 15},
+            [
+                ("Prompt Preview", "llm_prompt_preview.keyword", 25),
+                ("Target Model", "llm_model.keyword", 3),
+            ],
+            [
+                ("Events", "count", "___records___"),
+                ("Unique IPs", "unique_count", "src_ip.keyword"),
+            ],
+            query="llm_prompt_preview: *",
+            missing_bucket_all=True,
+            description="Ranked data table of actual incoming LLM prompts (normalized <=240-char preview) paired with target model, event count, and unique source IPs.",
         ),
     ]
 

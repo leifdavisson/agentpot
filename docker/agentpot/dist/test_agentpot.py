@@ -2224,7 +2224,19 @@ class AgentPotIter003HoneyMatrixTests(unittest.TestCase):
         mod.validate_kql_expression(top_q)
 
         panels = json.loads(dash["attributes"]["panelsJSON"])
-        self.assertGreaterEqual(len(panels), 32)
+        self.assertEqual(len(panels), 26)
+        # Verify zero overlapping grid rectangles across all panels
+        for idx_a, pa in enumerate(panels):
+            ga = pa["gridData"]
+            for pb in panels[idx_a + 1 :]:
+                gb = pb["gridData"]
+                overlaps = not (
+                    ga["x"] + ga["w"] <= gb["x"]
+                    or gb["x"] + gb["w"] <= ga["x"]
+                    or ga["y"] + ga["h"] <= gb["y"]
+                    or gb["y"] + gb["h"] <= ga["y"]
+                )
+                self.assertFalse(overlaps, f"Grid overlap between {pa['panelIndex']} and {pb['panelIndex']}")
         tagcloud_fields: dict[str, str] = {}
         panel_by_id: dict[str, dict] = {}
         for panel in panels:
