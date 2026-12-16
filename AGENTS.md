@@ -15,7 +15,7 @@ This guide defines the architectural invariants, data-pipeline trust contracts, 
 | `docker/agentpot/Dockerfile` & `docker-compose.yml` | Hardened [Alpine Linux](https://alpinelinux.org/) container (`UID/GID 2000`, `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`). |
 | `tpot-integration/logstash_agentpot.conf` | [Elastic Logstash](https://www.elastic.co/logstash) `file` input (with persistent `sincedb_path` and `start_position => "beginning"`) and JSON filter. |
 | `tpot-integration/build_kibana_agentpot_dashboard.py` | Deterministic generator for `tpot-integration/kibana_agentpot_dashboard.ndjson` ([Elastic Kibana](https://www.elastic.co/kibana) Saved Objects). |
-| `tpot-integration/suricata_agentic.rules` | Companion [Suricata](https://suricata.io/) HTTP IDS rules (`SID 9100001–9100014`). |
+| `tpot-integration/suricata_agentic.rules` | Companion [Suricata](https://suricata.io/) HTTP IDS rules (`SID 9100001–9100025`). |
 | `lab/` | Offline `127.0.0.1` ablation scripts and synthetic evaluation fixtures. |
 | `SECURITY.md` & `BACKLOG.md` | Strict defensive boundary specification and Gate 1/2/3 feature backlog. |
 
@@ -35,6 +35,7 @@ This guide defines the architectural invariants, data-pipeline trust contracts, 
    - Never allow requests (including `PUT`, `DELETE`, `PATCH`, exotic verbs like `PROPFIND`, or malformed HTTP lines) to fall through to `BaseHTTPRequestHandler`'s default HTML `send_error()` template.
    - Port `11434` emulates [Ollama](https://ollama.com/): suppress the `Server` header, return plain-text `404 page not found` on non-Ollama product routes (such as Triton `/v2`, Chroma `/api/v1/collections`, LiteLLM `/model/info`, or Open WebUI `/api/config`), and still record every probe to JSONL.
    - Ports `3000`, `4000`, and `8000` emulate `uvicorn`/FastAPI gateways (`Server: uvicorn`, JSON `{"detail": ...}` error bodies, and spec-compliant `204 No Content` on `DELETE /mcp` Streamable HTTP session teardown).
+   - Port `5678` emulates [n8n](https://n8n.io/) (suppresses `Server: uvicorn`, serves authentic `/rest/settings`, `/healthz`, `401` `/rest/login` & `/api/v1/workflows`). Port `18789` emulates [OpenClaw](https://openclaw.ai/) Gateway (suppresses `Server: uvicorn`, serves Control UI HTML, `/health`, and bounded RFC 6455 WebSocket `connect.challenge` -> `hello-ok` RPC with passive `UNAUTHORIZED` exec rejection).
 5. **MCP Passive Wire Invariance Contract (`BACKLOG.md` #4):**
    - Passive [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) wire fields (`mcp_wire_version`, `mcp_version_label`, `mcp_lifecycle_action`, `mcp_jsonrpc_id_type`, `mcp_key_order`) exist strictly for descriptive clustering and analyst visibility. They must **never** alter `agent_score`, `actor_class`, or `intent_verdict`.
 

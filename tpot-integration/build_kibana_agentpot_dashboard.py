@@ -503,7 +503,7 @@ def build_agentpot_dashboard() -> dict:
             "AgentPot Total Events",
             {"x": 0, "y": 0, "w": 12, "h": 7},
             "Events",
-            description="Total HTTP, MCP, LLM, and RAG decoy requests logged by AgentPot across ports 3000, 4000, 8000, and 11434.",
+            description="Total HTTP, MCP, LLM, RAG, n8n, and OpenClaw decoy requests logged by AgentPot across ports 3000, 4000, 5678, 8000, 11434, and 18789.",
         ),
         metric_panel(
             "p-ag-ips",
@@ -529,6 +529,8 @@ def build_agentpot_dashboard() -> dict:
                 "catalog_to_inference_chained or ai_cred_traversal_probe or ai_stack_env_probe or "
                 "cloud_secret_traversal_probe or litellm_transform_ssrf_probe or "
                 "openwebui_code_exec_probe or openwebui_signup_probe or triton_model_load_probe or "
+                "n8n_auth_probe or n8n_workflow_exec_probe or openclaw_ws_session or openclaw_exec_probe or "
+                "ollama_model_mutation_probe or "
                 "pip_index_probed or git_client_probed or artex_probe_marker or unsigned_jwt_alg_none"
                 ") or js_runtime_executed: true"
             ),
@@ -724,7 +726,8 @@ def build_agentpot_dashboard() -> dict:
             query=(
                 "agentic_signals.keyword: ("
                 "litellm_transform_ssrf_probe or openwebui_code_exec_probe or openwebui_signup_probe or "
-                "triton_model_load_probe or rsc_exploit_probe or ghost_tool_invoked or mcp_resource_read"
+                "triton_model_load_probe or n8n_auth_probe or n8n_workflow_exec_probe or "
+                "openclaw_ws_session or openclaw_exec_probe or ollama_model_mutation_probe or rsc_exploit_probe or ghost_tool_invoked or mcp_resource_read"
                 ")"
             ),
             description="Targeted AI platform & MCP abuse probes: LiteLLM external_account SSRF, Open WebUI Python RCE & signup takeover, NVIDIA Triton model loads, RSC Flight exploits, ghost tools, and MCP resource reads.",
@@ -776,7 +779,8 @@ def build_agentpot_dashboard() -> dict:
                 "agentic_signals.keyword: ("
                 "ai_cred_traversal_probe or ai_stack_env_probe or cloud_secret_traversal_probe or "
                 "catalog_to_inference_chained or litellm_transform_ssrf_probe or "
-                "openwebui_code_exec_probe or openwebui_signup_probe"
+                "openwebui_code_exec_probe or openwebui_signup_probe or "
+                "n8n_auth_probe or n8n_workflow_exec_probe or openclaw_ws_session or openclaw_exec_probe or ollama_model_mutation_probe"
                 ")"
             ),
             description="High-confidence AI credential & platform signals (.claude/.codex traps, AI-stack .env, Cloud IAM LFI, catalog->inference chaining, LiteLLM SSRF, Open WebUI RCE/signup) without commodity win.ini noise.",

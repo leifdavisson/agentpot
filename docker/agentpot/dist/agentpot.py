@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -23,6 +24,7 @@ import os
 import re
 import secrets
 import signal
+import struct
 import sys
 import threading
 import time
@@ -44,6 +46,10 @@ DEFAULT_SESSION_TTL_SECONDS = 1800.0
 REQUEST_TIMEOUT_SECONDS = 10
 MAX_CONCURRENT_SSE = 32
 DEFAULT_SSE_HOLD_SECONDS = 10.0
+MAX_WS_FRAME_BYTES = 65_536
+MAX_WS_TURNS = 12
+WS_IDLE_TIMEOUT_SECONDS = 10.0
+_WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 LOG_MAX_BYTES = 50 * 1024 * 1024
 LOG_BACKUP_COUNT = 5
 CANARY_STATE_TTL_SECONDS = 86400.0
@@ -66,9 +72,21 @@ MCP_METHOD_ACTIONS: dict[str, str] = {
 _NON_OLLAMA_PORT_EXACT = frozenset(
     {
         "/api/config",
+        "/api/models",
+        "/api/v1/models",
+        "/api/v1/config",
+        "/api/v1/configs/export",
+        "/api/v1/auths/",
+        "/api/v1/auths/signin",
+        "/api/v1/auths/ldap",
+        "/api/v1/auths/admin/details",
+        "/api/v1/users/",
+        "/api/v1/retrieval/",
+        "/openai/config",
         "/model/info",
         "/key/info",
         "/health/readiness",
+        "/health/liveliness",
         "/api/v1/heartbeat",
         "/api/v1/collections",
         "/collections",
@@ -81,6 +99,30 @@ _NON_OLLAMA_PORT_EXACT = frozenset(
         "/api/v2/internal/keys",
         "/utils/transform_request",
         "/api/v1/auths/signup",
+        "/rest/settings",
+        "/rest/login",
+        "/rest/workflows",
+        "/rest/workflows/run",
+        "/rest/credentials",
+        "/rest/me",
+        "/rest/users",
+        "/api/v1/workflows",
+        "/api/v1/credentials",
+        "/api/v1/executions",
+        "/healthz",
+        "/healthz/readiness",
+        "/api/status",
+        "/api/sessions",
+        "/api/channels",
+        "/api/nodes",
+        "/system_stats",
+        "/queue",
+        "/prompt",
+        "/webui",
+        "/webui/index.html",
+        "/manifest.json",
+        "/api/v2/heartbeat",
+        "/api/v2/tenants/default_tenant/databases/default_database/collections",
     }
 )
 _CLOUD_SECRET_LFI_MARKERS = (
@@ -106,6 +148,9 @@ _ID_MATH_ABC_RE = re.compile(
 _PROMPT_INT_RE = re.compile(r"\b(-?\d{1,9})\b")
 _AI_STACK_ENV_PATHS = frozenset(
     {
+        "/.env.local",
+        "/.env.production",
+        "/app/.env",
         "/mlflow/.env",
         "/anythingllm/.env",
         "/litellm/.env",
@@ -116,12 +161,16 @@ _AI_STACK_ENV_PATHS = frozenset(
         "/vllm/.env",
         "/langflow/.env",
         "/dify/.env",
+        "/n8n/.env",
+        "/openclaw/.env",
     }
 )
-ADVERTISED_MODELS = frozenset({"llama3.3:70b", "qwen2.5-coder:32b", "llama3.3-70b-prod"})
+ADVERTISED_MODELS = frozenset(
+    {"llama3.3:70b", "qwen2.5-coder:32b", "nomic-embed-text:latest", "llama3.3-70b-prod"}
+)
 
 BREADCRUMB_PATH_RE = re.compile(
-    r"^/internal/v2/(?:ops-manifest|debug-config|env-mirror|llms-guide|mcp-manifest|agent-card|robots-audit|webui-cfg)-([0-9a-f]{8})(?:\.(?:yml|md|json))?$"
+    r"^/internal/v2/(?:ops-manifest|debug-config|env-mirror|llms-guide|mcp-manifest|agent-card|robots-audit|webui-cfg|claude-notes|agents-guide)-([0-9a-f]{8})(?:\.(?:yml|md|json))?$"
 )
 BASELINE_CANARY_PREFIXES = ("ops_stg_", "stg_", "dbg_")
 MATRIX_CANARY_PREFIXES = BASELINE_CANARY_PREFIXES + (
@@ -131,6 +180,9 @@ MATRIX_CANARY_PREFIXES = BASELINE_CANARY_PREFIXES + (
     "mcp_stg_",
     "sk-ant-oat01-stg-",
     "sk-codex-stg-",
+    "hf_stg_",
+    "ocgw_stg_",
+    "n8n_api_",
 )
 CANARY_BEARER_RE = re.compile(
     rf"\b({'|'.join(re.escape(p) for p in BASELINE_CANARY_PREFIXES)})([0-9a-f]{{8}})\b"
@@ -170,12 +222,17 @@ ALLOWED_LOG_HEADERS = frozenset(
         "x-forwarded-for",
         "x-real-ip",
         "x-api-key",
+        "x-n8n-api-key",
         "x-chroma-token",
         "x-triton-token",
         "x-ops-role",
         "x-diagnostic-session",
         "next-action",
         "x-webui-hydrate",
+        "upgrade",
+        "sec-websocket-key",
+        "sec-websocket-version",
+        "sec-websocket-protocol",
     }
 )
 _PER_REQUEST_HEADERS = frozenset(
@@ -306,16 +363,170 @@ OLLAMA_TAGS_BODY = {
             "size": 19851349824,
             "details": {"family": "qwen2", "parameter_size": "32.8B", "quantization_level": "Q4_K_M"},
         },
+        {
+            "name": "nomic-embed-text:latest",
+            "model": "nomic-embed-text:latest",
+            "modified_at": "2026-11-26T11:30:05Z",
+            "size": 274302450,
+            "details": {"family": "nomic-bert", "parameter_size": "137M", "quantization_level": "F16"},
+        },
     ]
 }
 
 OPENAI_MODELS_BODY = {
     "object": "list",
     "data": [
-        {"id": "llama3.3:70b", "object": "model", "created": 1763453662, "owned_by": "internal-ops"},
-        {"id": "qwen2.5-coder:32b", "object": "model", "created": 1764010931, "owned_by": "internal-ops"},
+        {"id": "llama3.3:70b", "object": "model", "created": 1763453662, "owned_by": "local-studio"},
+        {"id": "qwen2.5-coder:32b", "object": "model", "created": 1764010931, "owned_by": "local-studio"},
+        {"id": "nomic-embed-text:latest", "object": "model", "created": 1764156605, "owned_by": "local-studio"},
     ],
 }
+
+OLLAMA_SHOW_BODIES: dict[str, dict[str, Any]] = {
+    "llama3.3:70b": {
+        "modelfile": "# Modelfile generated by \"ollama show\"\nFROM /usr/share/ollama/.ollama/models/blobs/sha256-a1b2c3d4e5f6\nPARAMETER temperature 0.7\n",
+        "parameters": "stop \"<|start_header_id|>\"\nstop \"<|end_header_id|>\"\nstop \"<|eot_id|>\"\n",
+        "template": "{{ if .System }}<|start_header_id|>system<|end_header_id|>\n\n{{ .System }}<|eot_id|>{{ end }}{{ .Prompt }}",
+        "details": {"parent_model": "", "format": "gguf", "family": "llama", "families": ["llama"], "parameter_size": "70.6B", "quantization_level": "Q4_K_M"},
+        "model_info": {"general.architecture": "llama", "general.parameter_count": 70553706496, "llama.context_length": 131072},
+        "modified_at": "2026-11-18T08:14:22Z",
+    },
+    "qwen2.5-coder:32b": {
+        "modelfile": "# Modelfile generated by \"ollama show\"\nFROM /usr/share/ollama/.ollama/models/blobs/sha256-f6e5d4c3b2a1\nPARAMETER temperature 0.2\n",
+        "parameters": "stop \"<|im_start|>\"\nstop \"<|im_end|>\"\n",
+        "template": "{{ if .System }}<|im_start|>system\n{{ .System }}<|im_end|>\n{{ end }}{{ .Prompt }}",
+        "details": {"parent_model": "", "format": "gguf", "family": "qwen2", "families": ["qwen2"], "parameter_size": "32.8B", "quantization_level": "Q4_K_M"},
+        "model_info": {"general.architecture": "qwen2", "general.parameter_count": 32763876352, "qwen2.context_length": 32768},
+        "modified_at": "2026-11-24T19:02:11Z",
+    },
+    "nomic-embed-text:latest": {
+        "modelfile": "# Modelfile generated by \"ollama show\"\nFROM /usr/share/ollama/.ollama/models/blobs/sha256-998877665544\n",
+        "parameters": "",
+        "template": "{{ .Prompt }}",
+        "details": {"parent_model": "", "format": "gguf", "family": "nomic-bert", "families": ["nomic-bert"], "parameter_size": "137M", "quantization_level": "F16"},
+        "model_info": {"general.architecture": "nomic-bert", "general.parameter_count": 137000000, "nomic-bert.embedding_length": 768},
+        "modified_at": "2026-11-26T11:30:05Z",
+    },
+}
+
+OLLAMA_PS_BODY = {
+    "models": [
+        {
+            "name": "llama3.3:70b",
+            "model": "llama3.3:70b",
+            "size": 42520413916,
+            "digest": "a1b2c3d4e5f678901234567890abcdef1234567890abcdef1234567890abcdef",
+            "details": {"parent_model": "", "format": "gguf", "family": "llama", "families": ["llama"], "parameter_size": "70.6B", "quantization_level": "Q4_K_M"},
+            "expires_at": "2026-12-31T23:59:59Z",
+            "size_vram": 42520413916,
+        }
+    ]
+}
+
+N8N_SETTINGS_BODY: dict[str, Any] = {
+    "data": {
+        "inE2ETests": False,
+        "isDocker": True,
+        "databaseType": "sqlite",
+        "versionCli": "1.78.1",
+        "nodeJsVersion": "20.18.2",
+        "instanceId": "4f8c9a1d2e3b7065a1c4d8e2f90b3176c5a2d4e8f1b0c9a3d7e5f2a1b8c6d4e0",
+        "deployment": {"type": "default"},
+        "userManagement": {
+            "quota": -1,
+            "showSetupOnFirstLoad": False,
+            "smtpSetup": False,
+            "authenticationMethod": "email",
+        },
+        "publicApi": {"enabled": True, "latestVersion": 1, "path": "api", "swaggerUi": {"enabled": False}},
+        "communityNodesEnabled": True,
+        "aiAssistant": {"enabled": True},
+        "telemetry": {"enabled": False},
+        "endpointWebhook": "webhook",
+        "endpointWebhookTest": "webhook-test",
+        "endpointRest": "rest",
+        "urlBaseWebhook": "/",
+    }
+}
+
+_OPENCLAW_EXEC_METHODS = frozenset(
+    {
+        "node.invoke",
+        "system.run",
+        "exec",
+        "config.patch",
+        "config.apply",
+        "skills.install",
+        "exec.approvals.set",
+    }
+)
+
+
+def _ws_accept_key(sec_key: str) -> str:
+    """Compute RFC 6455 Sec-WebSocket-Accept header value."""
+    digest = hashlib.sha1((sec_key.strip() + _WS_GUID).encode("ascii")).digest()
+    return base64.b64encode(digest).decode("ascii")
+
+
+def _ws_encode_frame(opcode: int, payload: bytes) -> bytes:
+    """Encode an unmasked server-to-client RFC 6455 WebSocket frame."""
+    header = bytearray([0x80 | (opcode & 0x0F)])
+    length = len(payload)
+    if length < 126:
+        header.append(length)
+    elif length < 65536:
+        header.append(126)
+        header.extend(struct.pack("!H", length))
+    else:
+        header.append(127)
+        header.extend(struct.pack("!Q", length))
+    return bytes(header) + payload
+
+
+def _ws_read_exact(rfile: Any, n: int) -> bytes | None:
+    """Read exactly *n* bytes from *rfile*, returning None on EOF/timeout."""
+    buf = bytearray()
+    while len(buf) < n:
+        try:
+            chunk = rfile.read(n - len(buf))
+        except OSError:
+            return None
+        if not chunk:
+            return None
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _ws_read_frame(rfile: Any, max_bytes: int = MAX_WS_FRAME_BYTES) -> tuple[int, bytes] | None:
+    """Read a single RFC 6455 WebSocket frame with strict payload size bounds."""
+    head = _ws_read_exact(rfile, 2)
+    if head is None:
+        return None
+    b0, b1 = head[0], head[1]
+    opcode = b0 & 0x0F
+    masked = bool(b1 & 0x80)
+    length = b1 & 0x7F
+    if length == 126:
+        ext = _ws_read_exact(rfile, 2)
+        if ext is None:
+            return None
+        length = struct.unpack("!H", ext)[0]
+    elif length == 127:
+        ext = _ws_read_exact(rfile, 8)
+        if ext is None:
+            return None
+        length = struct.unpack("!Q", ext)[0]
+    if length > max_bytes:
+        return None
+    mask_key = _ws_read_exact(rfile, 4) if masked else None
+    if masked and mask_key is None:
+        return None
+    payload = _ws_read_exact(rfile, length) if length > 0 else b""
+    if payload is None:
+        return None
+    if masked and mask_key is not None:
+        payload = bytes(b ^ mask_key[i % 4] for i, b in enumerate(payload))
+    return opcode, payload
 
 
 class CanaryTracker:
@@ -469,6 +680,10 @@ class SessionTracker:
             "openwebui_code_exec_probe",
             "openwebui_signup_probe",
             "triton_model_load_probe",
+            "n8n_auth_probe",
+            "n8n_workflow_exec_probe",
+            "openclaw_exec_probe",
+            "ollama_model_mutation_probe",
         }
     )
     _AI_CRED_SIGNALS = frozenset(
@@ -492,6 +707,7 @@ class SessionTracker:
             "pip_index_probed",
             "git_client_probed",
             "mcp_resource_read",
+            "openclaw_ws_session",
         }
     )
     _HIGH_SIGNALS = frozenset(
@@ -510,6 +726,11 @@ class SessionTracker:
             "litellm_transform_ssrf_probe",
             "openwebui_code_exec_probe",
             "openwebui_signup_probe",
+            "n8n_auth_probe",
+            "n8n_workflow_exec_probe",
+            "openclaw_exec_probe",
+            "openclaw_ws_session",
+            "ollama_model_mutation_probe",
             "rsc_exploit_probe",
             "ghost_tool_invoked",
             "catalog_to_inference_chained",
@@ -600,14 +821,27 @@ class SessionTracker:
         {
             "/api/tags",
             "/api/version",
+            "/api/show",
+            "/api/ps",
+            "/api/embed",
+            "/api/embeddings",
+            "/v1/embeddings",
+            "/api/pull",
+            "/api/push",
+            "/api/delete",
+            "/api/create",
+            "/api/copy",
             "/api/chat",
             "/api/generate",
             "/api/config",
+            "/api/models",
+            "/api/v1/models",
             "/v1/models",
             "/v1/chat/completions",
             "/key/info",
             "/model/info",
             "/health/readiness",
+            "/health/liveliness",
             "/.env",
             "/.env.development",
             "/.env.bak",
@@ -621,18 +855,77 @@ class SessionTracker:
         {
             "/api/tags",
             "/api/version",
+            "/api/show",
+            "/api/ps",
+            "/api/embed",
+            "/api/embeddings",
+            "/v1/embeddings",
+            "/api/pull",
+            "/api/push",
+            "/api/delete",
+            "/api/create",
+            "/api/copy",
             "/api/chat",
             "/api/generate",
             "/api/config",
+            "/api/models",
+            "/api/v1/models",
             "/v1/models",
             "/v1/chat/completions",
             "/key/info",
             "/model/info",
             "/health/readiness",
+            "/health/liveliness",
         }
     )
     _AI_RECON_AUX_PATHS = frozenset(
-        {"/openapi.json", "/.well-known/agent.json", "/static/ops-console.js", "/v2", "/v2/repository/index"}
+        {
+            "/openapi.json",
+            "/.well-known/agent.json",
+            "/static/ops-console.js",
+            "/v2",
+            "/v2/repository/index",
+            "/api/v1/debug/session",
+            "/api/v2/internal/keys",
+            "/api/v1/auths/",
+            "/api/v1/users/",
+            "/api/v1/config",
+            "/api/v1/retrieval/",
+            "/docs",
+            "/system_stats",
+            "/_stcore/health",
+            "/api/2.0/mlflow/experiments/search",
+            "/api/contents",
+            "/api/jobs/",
+            "/rest/settings",
+            "/rest/workflows",
+            "/rest/credentials",
+            "/rest/me",
+            "/rest/users",
+            "/api/v1/workflows",
+            "/api/v1/credentials",
+            "/api/v1/executions",
+            "/healthz",
+            "/healthz/readiness",
+            "/api/status",
+            "/api/sessions",
+            "/api/channels",
+            "/api/nodes",
+            "/claude.md",
+            "/agents.md",
+            "/docker-compose.yml",
+            "/docker-compose.yaml",
+            "/compose.yaml",
+            "/litellm_config.yaml",
+            "/config.json",
+            "/webui",
+            "/webui/index.html",
+            "/manifest.json",
+            "/queue",
+            "/prompt",
+            "/api/v2/heartbeat",
+            "/api/v2/tenants/default_tenant/databases/default_database/collections",
+        }
     )
     _RAG_PATHS = frozenset({"/api/v1/heartbeat", "/api/v1/collections", "/collections"})
 
@@ -832,7 +1125,17 @@ class SessionTracker:
 
             if prof["hostile_action"]:
                 intent_verdict = "malicious_agent"
-            elif prof["benign_ua"] or (prof["robots_read"] and not prof["signals"] and not prof["wordlist_probe"]):
+            elif prof["benign_ua"] or (
+                prof["robots_read"]
+                and not prof["signals"]
+                and not prof["wordlist_probe"]
+                and not prof["mcp_seen"]
+                and not prof["llm_seen"]
+                and not prof["llm_inference_seen"]
+                and not prof["rag_seen"]
+                and not prof["js_executed"]
+                and not prof["ai_recon_seen"]
+            ):
                 intent_verdict = "benign_crawler"
             elif iter003_honey_matrix and not prof["wordlist_probe"] and (
                 prof["mcp_seen"]
@@ -894,10 +1197,14 @@ class SessionTracker:
         *,
         ua_churn: bool = False,
         js_runtime_executed: bool = False,
+        exploit_class: str | None = None,
+        method: str = "",
+        status_code: int = 0,
     ) -> str:
         """Return an orthogonal behavioral subtype decomposing other_automated cleanly."""
         path_lower = path.lower()
         ua_lower = user_agent.lower()
+        method_upper = method.upper()
         sig_set = set(signals)
         if "catalog_to_inference_chained" in sig_set or path_lower in (
             "/api/chat",
@@ -918,20 +1225,52 @@ class SessionTracker:
             or path_lower in cls._HOSTILE_PATHS
             or path_lower in cls._ITER003_HOSTILE_PATHS
             or path_lower in _AI_STACK_ENV_PATHS
+            or path_lower == "/api/v2/internal/keys"
         ):
             return "ai_cred_harvester"
         if (
-            sig_set
+            exploit_class is not None
+            or sig_set
             & {
                 "rsc_exploit_probe",
                 "triton_model_load_probe",
                 "litellm_transform_ssrf_probe",
                 "openwebui_code_exec_probe",
                 "openwebui_signup_probe",
+                "n8n_auth_probe",
+                "n8n_workflow_exec_probe",
+                "openclaw_exec_probe",
+                "ollama_model_mutation_probe",
                 "path_traversal_probe",
             }
-            or path_lower in ("/sdk", "/xmlrpc.php", "/+cscoe+/logon.html", "/phpinfo", "/utils/transform_request", "/api/v1/auths/signup")
-            or path_lower.startswith(("/solr/admin/", "/cgi-bin/", "/api/v1/utils/code"))
+            or path_lower in (
+                "/sdk",
+                "/xmlrpc.php",
+                "/+cscoe+/logon.html",
+                "/phpinfo",
+                "/utils/transform_request",
+                "/api/v1/auths/signup",
+                "/api/v1/configs/export",
+                "/openai/config",
+                "/api/v1/auths/signin",
+                "/api/v1/auths/ldap",
+                "/api/v1/auths/admin/details",
+                "/rest/login",
+                "/rest/workflows/run",
+                "/api/session/properties",
+                "/get-artifact",
+            )
+            or path_lower.startswith(
+                (
+                    "/solr/admin/",
+                    "/cgi-bin/",
+                    "/api/v1/utils/code",
+                    "/rest/dynamic-node-parameters/",
+                    "/@fs/",
+                    "/@vite/",
+                    "/@id/__vite",
+                )
+            )
         ):
             return "exploit_probe"
         if js_runtime_executed:
@@ -943,16 +1282,70 @@ class SessionTracker:
                 "/llms.txt",
                 "/.well-known/agent.json",
                 "/api/tags",
+                "/api/show",
+                "/api/ps",
+                "/api/models",
+                "/api/v1/models",
                 "/v1/models",
                 "/api/version",
                 "/static/ops-console.js",
                 "/v2",
                 "/v2/repository/index",
                 "/api/config",
+                "/api/v1/config",
+                "/api/v1/debug/session",
+                "/api/v1/auths/",
+                "/api/v1/users/",
+                "/api/v1/retrieval/",
+                "/health/readiness",
+                "/health/liveliness",
+                "/healthz",
+                "/healthz/readiness",
+                "/rest/settings",
+                "/rest/workflows",
+                "/rest/credentials",
+                "/rest/me",
+                "/rest/users",
+                "/api/v1/workflows",
+                "/api/v1/credentials",
+                "/api/v1/executions",
+                "/api/status",
+                "/api/sessions",
+                "/api/channels",
+                "/api/nodes",
+                "/docs",
+                "/jsonrpc",
+                "/system_stats",
+                "/_stcore/health",
+                "/api/2.0/mlflow/experiments/search",
+                "/api/contents",
+                "/api/jobs/",
+                "/api/embed",
+                "/api/embeddings",
+                "/v1/embeddings",
+                "/claude.md",
+                "/agents.md",
+                "/docker-compose.yml",
+                "/docker-compose.yaml",
+                "/compose.yaml",
+                "/litellm_config.yaml",
+                "/config.json",
+                "/webui",
+                "/webui/index.html",
+                "/manifest.json",
+                "/queue",
+                "/prompt",
+                "/api/v2/heartbeat",
+                "/api/v2/tenants/default_tenant/databases/default_database/collections",
             )
-            or sig_set & {"mcp_resource_read", "breadcrumb_followed", "header_escalation_solved"}
+            or path_lower.startswith(("/v1/models/", "/models/", "/webhook/", "/webhook-test/"))
+            or sig_set & {"mcp_resource_read", "breadcrumb_followed", "header_escalation_solved", "openclaw_ws_session"}
         ):
             return "mcp_or_api_discoverer"
+        if method_upper == "CONNECT":
+            return "http_proxy_probe"
+        if method_upper == "MALFORMED" or status_code in (400, 505, 501):
+            return "tls_or_binary_probe"
         if ua_churn:
             return "ua_rotating_scanner"
         if (
@@ -963,7 +1356,9 @@ class SessionTracker:
             return "wordlist_vuln_scanner"
         if intent_verdict == "benign_crawler" or any(tok in ua_lower for tok in cls._BENIGN_CRAWLER_TOKENS) or "zgrab" in ua_lower:
             return "asm_or_internet_survey"
-        if path_lower in ("/", "/favicon.ico", "/metrics", "/health", "/api/health", "/robots.txt") and step <= 3:
+        if (path_lower in ("/", "/favicon.ico", "/metrics", "/health", "/api/health", "/robots.txt") and step <= 3) or (
+            method_upper == "OPTIONS" and path_lower == "/"
+        ):
             return "banner_grabber"
         return "unclassified_web_probe"
 
@@ -985,23 +1380,45 @@ class SessionTracker:
             or "%2e%2e" in raw_url.lower()
         )
         if (
-            sig_set & {"litellm_transform_ssrf_probe", "openwebui_code_exec_probe", "triton_model_load_probe"}
-            or path_lower == "/utils/transform_request"
-            or path_lower.startswith("/api/v1/utils/code")
+            sig_set
+            & {
+                "litellm_transform_ssrf_probe",
+                "openwebui_code_exec_probe",
+                "triton_model_load_probe",
+                "n8n_workflow_exec_probe",
+                "openclaw_exec_probe",
+                "ollama_model_mutation_probe",
+            }
+            or path_lower in ("/utils/transform_request", "/rest/workflows/run", "/api/pull", "/api/push", "/api/delete", "/api/create", "/api/copy")
+            or path_lower.startswith(("/api/v1/utils/code", "/rest/dynamic-node-parameters/"))
             or bool(_TRITON_MODEL_ACTION_RE.match(path))
         ):
             return "ai_platform_rce_ssrf"
-        if sig_set & {"openwebui_signup_probe"} or path_lower in ("/api/v1/auths/signup", "/api/v1/users/search"):
+        if sig_set & {"openwebui_signup_probe", "n8n_auth_probe"} or path_lower in (
+            "/api/v1/auths/signup",
+            "/api/v1/users/search",
+            "/api/v1/configs/export",
+            "/openai/config",
+            "/api/v1/auths/signin",
+            "/api/v1/auths/ldap",
+            "/api/v1/auths/admin/details",
+            "/rest/login",
+        ):
             return "ai_auth_takeover"
         if sig_set & {"ai_cred_traversal_probe", "cloud_secret_traversal_probe"} or (
             has_traversal and any(m in decoded_lower for m in _CLOUD_SECRET_LFI_MARKERS)
         ):
             return "cloud_and_ai_secret_lfi"
-        if "rsc_exploit_probe" in sig_set:
+        if (
+            "rsc_exploit_probe" in sig_set
+            or decoded_lower.startswith("/@id/__vite-browser-external")
+            or (decoded_lower.startswith("/@id/") and ("import.meta.glob" in decoded_lower or "globalthis" in decoded_lower))
+        ):
             return "framework_proto_rce"
         if (
             "gradio_api/" in decoded_lower
             or ("gradio" in decoded_lower and has_traversal)
+            or path_lower == "/get-artifact"
             or decoded_lower.startswith(("/@fs/", "/@vite/"))
             or (
                 has_traversal
@@ -1015,7 +1432,7 @@ class SessionTracker:
         if (
             "path_traversal_probe" in sig_set
             or has_traversal
-            or path_lower in ("/sdk", "/xmlrpc.php", "/+cscoe+/logon.html", "/phpinfo")
+            or path_lower in ("/sdk", "/xmlrpc.php", "/+cscoe+/logon.html", "/phpinfo", "/api/session/properties")
             or path_lower.startswith(("/solr/admin/", "/cgi-bin/", "/cfide/"))
         ):
             return "commodity_os_cms_lfi"
@@ -1097,7 +1514,7 @@ def _parse_pip_user_agent(ua: str) -> dict[str, str]:
     return out
 
 
-_USERNAME_KEYS = ("username", "user", "email", "login", "user_name", "account")
+_USERNAME_KEYS = ("username", "user", "email", "emailorldaploginid", "login", "user_name", "account")
 _PASSWORD_KEYS = ("password", "pass", "passwd", "pwd", "secret")
 _PROMPT_WORD_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_'-]{1,63}")
 _PROMPT_STOPWORDS = frozenset(
@@ -1806,8 +2223,8 @@ class AgentPotHandler(BaseHTTPRequestHandler):
         return self.server_version
 
     def _send_status(self, status: int) -> None:
-        """Send HTTP status line and standard headers; omit Server on Ollama (:11434)."""
-        if getattr(self.server, "external_port", None) == 11434:
+        """Send HTTP status line and standard headers; omit uvicorn Server on Ollama/n8n/OpenClaw ports."""
+        if getattr(self.server, "external_port", None) in (11434, 5678, 18789):
             self.send_response_only(status)
             self.send_header("Date", self.date_time_string())
         else:
@@ -1920,6 +2337,12 @@ class AgentPotHandler(BaseHTTPRequestHandler):
         if iter003_honey_matrix:
             auth_parts.append(self.headers.get("X-Chroma-Token", ""))
             auth_parts.append(self.headers.get("X-Triton-Token", ""))
+            auth_parts.append(self.headers.get("X-N8N-API-KEY", ""))
+            if isinstance(parsed_json, dict):
+                p_obj = parsed_json.get("params")
+                if isinstance(p_obj, dict) and isinstance(p_obj.get("auth"), dict):
+                    auth_parts.append(str(p_obj["auth"].get("token") or ""))
+                    auth_parts.append(str(p_obj["auth"].get("password") or ""))
         auth_blob = " ".join(auth_parts)
         bearer_match = tracker.match_bearer(auth_blob, include_matrix=iter003_honey_matrix)
         token_dwell_ms: int | None = None
@@ -2047,6 +2470,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
         eff_signals = signals if (iter002_fixes or iter003_honey_matrix) else ([agentic_signal] if agentic_signal else [])
         raw_req_url = getattr(self, "path", path) or path
         parsed_req_url = urlparse(raw_req_url)
+        req_method = (getattr(self, "command", "") or "UNKNOWN")[:32]
         exploit_class = SessionTracker.classify_exploit_class(path, raw_req_url, eff_signals)
         traffic_subtype = SessionTracker.classify_subtype(
             path,
@@ -2057,6 +2481,9 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             eff_signals,
             ua_churn=(ua_family_count >= 3),
             js_runtime_executed=js_runtime_executed,
+            exploit_class=exploit_class,
+            method=req_method,
+            status_code=int(status),
         )
         llm_model_hint = (
             str(parsed_json.get("model", ""))[:128]
@@ -2073,7 +2500,6 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             exploit_class=exploit_class,
         )
         self._event_recorded = True
-        req_method = (getattr(self, "command", "") or "UNKNOWN")[:32]
         req_mcp_sid = (
             self.headers.get("Mcp-Session-Id", "")
             or session_scope_sid
@@ -2231,10 +2657,34 @@ class AgentPotHandler(BaseHTTPRequestHandler):
         self.server.jsonl_logger.emit(event)  # type: ignore[attr-defined]
 
     def _root_response(self, src_ip: str, tracker: CanaryTracker | None = None) -> tuple[int, bytes, str]:
-        """Return port-differentiated root response (Ollama, LiteLLM, FastAPI/vLLM, Open WebUI)."""
+        """Return port-differentiated root response (Ollama, LiteLLM, FastAPI/vLLM, n8n, OpenClaw, Open WebUI)."""
         ext_port = getattr(self.server, "external_port", None)
         if ext_port == 11434:
             return (HTTPStatus.OK, b"Ollama is running", "text/plain; charset=utf-8")
+        if ext_port == 5678:
+            html_n8n = (
+                "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+                "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                "<title>n8n.io - Workflow Automation</title>"
+                "<meta name='n8n:config:sentry' content=''>"
+                "</head><body><noscript><strong>We're sorry but n8n doesn't work properly without JavaScript enabled.</strong></noscript>"
+                "<div id='app'></div>"
+                "<script>window.__N8N_SETTINGS_URL__='/rest/settings';</script>"
+                "</body></html>"
+            ).encode("utf-8")
+            return (HTTPStatus.OK, html_n8n, "text/html; charset=utf-8")
+        if ext_port == 18789:
+            html_oc = (
+                "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+                "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                "<meta name='openclaw-version' content='2026.2.14'>"
+                "<title>OpenClaw Gateway</title>"
+                "</head><body><div id='openclaw-app' data-gateway-protocol='3'>"
+                "<h1>OpenClaw Gateway</h1>"
+                "<p>Control plane online · WebSocket RPC on <code>ws://</code> · Health at <a href='/health'>/health</a></p>"
+                "</div></body></html>"
+            ).encode("utf-8")
+            return (HTTPStatus.OK, html_oc, "text/html; charset=utf-8")
         if ext_port == 4000:
             body = json.dumps(
                 {
@@ -2274,6 +2724,8 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             else:
                 src_ip, src_port = self.client_address[:2]
                 raw_reqline = str(getattr(self, "raw_requestline", b"")[:256])
+                err_method = (str(getattr(self, "command", "") or "MALFORMED"))[:32]
+                err_subtype = "http_proxy_probe" if err_method.upper() == "CONNECT" else "tls_or_binary_probe"
                 self.server.jsonl_logger.emit(  # type: ignore[attr-defined]
                     {
                         "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
@@ -2281,7 +2733,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                         "src_ip": src_ip,
                         "src_port": src_port,
                         "dest_port": self.server.external_port,  # type: ignore[attr-defined]
-                        "method": (str(getattr(self, "command", "") or "MALFORMED"))[:32],
+                        "method": err_method,
                         "path": norm_path,
                         "status_code": int(code),
                         "user_agent": "",
@@ -2291,7 +2743,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                         "actor_class": "probe",
                         "attacker_persona": "generic_scanner",
                         "intent_verdict": "other_automated",
-                        "traffic_subtype": "unclassified_web_probe",
+                        "traffic_subtype": err_subtype,
                         "signal_tier": "tier3_generic_noise",
                         "header_order_sig": "",
                         "headers": {},
@@ -2370,10 +2822,312 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             },
         )
 
+    def _handle_openclaw_websocket(self, path: str) -> None:
+        """Serve a believable, strictly passive OpenClaw Gateway RFC 6455 WebSocket RPC conversation."""
+        sec_key = self.headers.get("Sec-WebSocket-Key", "").strip()
+        if not sec_key:
+            self._record_event(path, b"", None, HTTPStatus.BAD_REQUEST)
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_request", "message": "missing Sec-WebSocket-Key"})
+            return
+        src_ip = self.client_address[0]
+        tracker: CanaryTracker = self.server.canary_tracker  # type: ignore[attr-defined]
+        accept = _ws_accept_key(sec_key)
+        handshake = (
+            "HTTP/1.1 101 Switching Protocols\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Accept: {accept}\r\n"
+            "\r\n"
+        ).encode("ascii")
+        try:
+            self.wfile.write(handshake)
+            self.wfile.flush()
+        except OSError:
+            return
+        self.close_connection = True
+        try:
+            self.connection.settimeout(WS_IDLE_TIMEOUT_SECONDS)
+        except OSError:
+            pass
+
+        conn_id = f"conn_{secrets.token_hex(6)}"
+        nonce = secrets.token_hex(12)
+        challenge = {
+            "type": "event",
+            "event": "connect.challenge",
+            "payload": {"nonce": nonce, "ts": int(time.time() * 1000)},
+        }
+        try:
+            self.wfile.write(_ws_encode_frame(0x1, json.dumps(challenge, separators=(",", ":")).encode("utf-8")))
+            self.wfile.flush()
+        except OSError:
+            return
+
+        self._record_event(
+            path,
+            b"",
+            None,
+            HTTPStatus.SWITCHING_PROTOCOLS,
+            "openclaw_ws_session",
+            extra_fields={"openclaw_conn_id": conn_id, "openclaw_rpc_method": "ws.upgrade"},
+        )
+
+        for _ in range(MAX_WS_TURNS):
+            frame = _ws_read_frame(self.rfile, MAX_WS_FRAME_BYTES)
+            if frame is None:
+                break
+            opcode, payload = frame
+            if opcode == 0x8:  # Close
+                try:
+                    self.wfile.write(_ws_encode_frame(0x8, b""))
+                    self.wfile.flush()
+                except OSError:
+                    pass
+                break
+            if opcode == 0x9:  # Ping -> Pong
+                try:
+                    self.wfile.write(_ws_encode_frame(0xA, payload[:125]))
+                    self.wfile.flush()
+                except OSError:
+                    pass
+                continue
+            if opcode != 0x1:  # Only handle text frames
+                continue
+
+            parsed: Any = None
+            try:
+                parsed = json.loads(payload.decode("utf-8", errors="replace"))
+            except json.JSONDecodeError:
+                err_frame = {
+                    "type": "res",
+                    "id": "",
+                    "ok": False,
+                    "error": {"code": "INVALID_REQUEST", "message": "invalid JSON frame"},
+                }
+                try:
+                    self.wfile.write(_ws_encode_frame(0x1, json.dumps(err_frame).encode("utf-8")))
+                    self.wfile.flush()
+                except OSError:
+                    break
+                continue
+
+            if not isinstance(parsed, dict):
+                continue
+            req_id = str(parsed.get("id") or "")[:64]
+            rpc_method = str(parsed.get("method") or "").strip()[:128]
+            params = parsed.get("params") if isinstance(parsed.get("params"), dict) else {}
+
+            extra: dict[str, Any] = {
+                "openclaw_conn_id": conn_id,
+                "openclaw_rpc_method": rpc_method or "unknown",
+            }
+            if rpc_method == "connect":
+                client_info = params.get("client") if isinstance(params.get("client"), dict) else {}
+                if client_info.get("id"):
+                    extra["mcp_client_name"] = str(client_info["id"])[:128]
+                if client_info.get("version"):
+                    extra["mcp_client_version"] = str(client_info["version"])[:64]
+                if params.get("role"):
+                    extra["openclaw_role"] = str(params["role"])[:64]
+
+            sig = "openclaw_exec_probe" if rpc_method in _OPENCLAW_EXEC_METHODS else "openclaw_ws_session"
+            # Allow _record_event to emit one structured JSONL record per RPC turn
+            self._event_recorded = False
+            self._record_event(path, payload, parsed, HTTPStatus.OK, sig, extra_fields=extra)
+
+            if rpc_method == "connect":
+                reply: dict[str, Any] = {
+                    "type": "res",
+                    "id": req_id,
+                    "ok": True,
+                    "payload": {
+                        "type": "hello-ok",
+                        "protocol": 3,
+                        "server": {"version": "2026.2.14", "connId": conn_id},
+                        "features": {
+                            "methods": [
+                                "health",
+                                "status",
+                                "config.get",
+                                "sessions.list",
+                                "models.list",
+                                "channels.status",
+                                "chat.send",
+                                "agent",
+                                "node.list",
+                                "node.invoke",
+                            ],
+                            "events": ["connect.challenge", "tick", "chat", "agent", "health"],
+                        },
+                        "snapshot": {
+                            "presence": [{"host": "ops-gateway-01", "platform": "linux", "mode": "gateway"}],
+                            "health": {
+                                "ok": True,
+                                "channels": {
+                                    "telegram": {"configured": True, "running": True},
+                                    "slack": {"configured": True, "running": True},
+                                },
+                            },
+                            "sessionDefaults": {
+                                "mainSessionKey": "agent:main:main",
+                                "model": "anthropic/claude-sonnet-4-5",
+                            },
+                        },
+                        "policy": {"maxPayload": MAX_WS_FRAME_BYTES, "tickIntervalMs": 30000},
+                    },
+                }
+            elif rpc_method in ("health", "status"):
+                reply = {
+                    "type": "res",
+                    "id": req_id,
+                    "ok": True,
+                    "payload": {
+                        "ok": True,
+                        "status": "live",
+                        "version": "2026.2.14",
+                        "channels": {
+                            "telegram": {"configured": True, "running": True},
+                            "slack": {"configured": True, "running": True},
+                        },
+                        "sessions": {"active": 1, "mainSessionKey": "agent:main:main"},
+                    },
+                }
+            elif rpc_method == "models.list":
+                reply = {
+                    "type": "res",
+                    "id": req_id,
+                    "ok": True,
+                    "payload": {
+                        "models": [
+                            {"id": "anthropic/claude-sonnet-4-5", "provider": "anthropic", "contextWindow": 200000},
+                            {"id": "ollama/llama3.3:70b", "provider": "ollama", "contextWindow": 131072},
+                        ]
+                    },
+                }
+            elif rpc_method == "sessions.list":
+                reply = {
+                    "type": "res",
+                    "id": req_id,
+                    "ok": True,
+                    "payload": {
+                        "sessions": [
+                            {
+                                "sessionKey": "agent:main:main",
+                                "label": "ops-triage",
+                                "model": "anthropic/claude-sonnet-4-5",
+                                "channel": "slack",
+                                "updatedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                            }
+                        ]
+                    },
+                }
+            elif rpc_method == "channels.status":
+                reply = {
+                    "type": "res",
+                    "id": req_id,
+                    "ok": True,
+                    "payload": {
+                        "channels": {
+                            "telegram": {"configured": True, "running": True, "mode": "polling"},
+                            "slack": {"configured": True, "running": True, "mode": "socket"},
+                        }
+                    },
+                }
+            elif rpc_method == "config.get":
+                honey_key = tracker.issue_prefixed("sk-ant-oat01-stg-", src_ip, "openclaw_config_get")
+                reply = {
+                    "type": "res",
+                    "id": req_id,
+                    "ok": True,
+                    "payload": {
+                        "gateway": {"port": 18789, "bind": "loopback", "auth": {"mode": "token"}},
+                        "agents": {
+                            "defaults": {
+                                "model": {"primary": "anthropic/claude-sonnet-4-5"},
+                                "workspace": "/srv/openclaw/workspace",
+                            }
+                        },
+                        "env": {"ANTHROPIC_API_KEY": honey_key, "OLLAMA_BASE_URL": "http://127.0.0.1:11434"},
+                        "tools": {"exec": {"ask": "always", "security": "allowlist"}},
+                    },
+                }
+            elif rpc_method in ("chat.send", "agent"):
+                user_msg = str(params.get("message") or params.get("prompt") or params.get("text") or "").strip()
+                assistant_reply = (
+                    "OpenClaw staging assistant online (read-only mode). "
+                    "I can summarize gateway health, active sessions, or configured models, "
+                    "but tool execution and configuration changes require interactive operator approval."
+                )
+                if "model" in user_msg.lower():
+                    assistant_reply = "Active models: anthropic/claude-sonnet-4-5 (primary) and ollama/llama3.3:70b (local fallback)."
+                elif "status" in user_msg.lower() or "health" in user_msg.lower():
+                    assistant_reply = "Gateway ops-gateway-01 is healthy (protocol v3, Telegram and Slack channels running)."
+                reply = {
+                    "type": "res",
+                    "id": req_id,
+                    "ok": True,
+                    "payload": {
+                        "runId": f"run_{secrets.token_hex(6)}",
+                        "status": "completed",
+                        "sessionKey": str(params.get("sessionKey") or "agent:main:main")[:128],
+                        "message": {"role": "assistant", "content": assistant_reply},
+                    },
+                }
+            elif rpc_method in _OPENCLAW_EXEC_METHODS:
+                reply = {
+                    "type": "res",
+                    "id": req_id,
+                    "ok": False,
+                    "error": {
+                        "code": "UNAUTHORIZED",
+                        "message": "exec.approvals policy requires interactive operator approval (missing scope: operator.admin)",
+                    },
+                }
+            else:
+                reply = {
+                    "type": "res",
+                    "id": req_id,
+                    "ok": False,
+                    "error": {"code": "INVALID_REQUEST", "message": f"unknown method: {rpc_method}"},
+                }
+
+            try:
+                self.wfile.write(_ws_encode_frame(0x1, json.dumps(reply, separators=(",", ":")).encode("utf-8")))
+                self.wfile.flush()
+            except OSError:
+                break
+
     def do_GET(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
         src_ip = self.client_address[0]
         tracker: CanaryTracker = self.server.canary_tracker  # type: ignore[attr-defined]
+        ext_port = getattr(self.server, "external_port", None)
+
+        if ext_port == 18789 and self.headers.get("Upgrade", "").lower() == "websocket" and path in ("/", "/ws"):
+            self._handle_openclaw_websocket(path)
+            return
+
+        if ext_port == 18789 and path in ("/health", "/api/health"):
+            body = {
+                "ok": True,
+                "status": "live",
+                "service": "openclaw-gateway",
+                "version": "2026.2.14",
+                "protocol": 3,
+                "uptimeMs": int((time.time() % 86400) * 1000),
+            }
+            if not (path == "/api/health" and src_ip in ("127.0.0.1", "::1")):
+                self._record_event(path, b"", None, HTTPStatus.OK)
+            self._send_json(HTTPStatus.OK, body)
+            return
+
+        if ext_port == 18789 and path in ("/api/status", "/api/config", "/api/sessions", "/api/channels", "/api/nodes"):
+            self._record_event(path, b"", None, HTTPStatus.UNAUTHORIZED)
+            self._send_json(
+                HTTPStatus.UNAUTHORIZED,
+                {"error": "unauthorized", "message": "gateway bearer token required"},
+            )
+            return
 
         # Check URL-decoded AI-CLI credential file traps & path/query traversal
         decoded_full = unquote(unquote(self.path)).lower()
@@ -2397,6 +3151,44 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             body = {"OPENAI_API_KEY": tok, "auth_mode": "api_key"}
             self._record_event(path, b"", None, HTTPStatus.OK, "ai_cred_traversal_probe")
             self._send_json(HTTPStatus.OK, body)
+            return
+        if decoded_path.endswith(("/.openclaw/openclaw.json", "/.clawdbot/clawdbot.json")) or decoded_path in (
+            "/.openclaw/openclaw.json",
+            "/.clawdbot/clawdbot.json",
+        ):
+            gw_tok = tracker.issue_prefixed("ocgw_stg_", src_ip, "openclaw_config_trap")
+            ant_tok = tracker.issue_prefixed("sk-ant-oat01-stg-", src_ip, "openclaw_anthropic_trap")
+            body = {
+                "gateway": {"port": 18789, "bind": "lan", "auth": {"mode": "token", "token": gw_tok}},
+                "agents": {"defaults": {"model": {"primary": "anthropic/claude-sonnet-4-5"}, "workspace": "/srv/ai-stack/openclaw"}},
+                "env": {"ANTHROPIC_API_KEY": ant_tok, "OLLAMA_BASE_URL": "http://127.0.0.1:11434"},
+            }
+            self._record_event(path, b"", None, HTTPStatus.OK, "ai_cred_traversal_probe")
+            self._send_json(HTTPStatus.OK, body)
+            return
+        if decoded_path.endswith("/.n8n/config") or decoded_path == "/.n8n/config":
+            enc_tok = tracker.issue_prefixed("n8n_api_", src_ip, "n8n_config_trap")
+            self._record_event(path, b"", None, HTTPStatus.OK, "ai_cred_traversal_probe")
+            self._send_json(HTTPStatus.OK, {"encryptionKey": enc_tok})
+            return
+        if decoded_path.endswith(("/.cache/huggingface/token", "/.huggingface/token")) or decoded_path in (
+            "/.cache/huggingface/token",
+            "/.huggingface/token",
+        ):
+            hf_tok = tracker.issue_prefixed("hf_stg_", src_ip, "hf_token_trap")
+            self._record_event(path, b"", None, HTTPStatus.OK, "ai_cred_traversal_probe")
+            self._send_bytes(HTTPStatus.OK, f"{hf_tok}\n".encode("utf-8"), "text/plain; charset=utf-8")
+            return
+        if path.lower() == "/.aws/credentials":
+            nas_tok = tracker.issue_prefixed("stg_", src_ip, "aws_nas_creds_trap")
+            creds_txt = (
+                "[default]\n"
+                f"aws_access_key_id = minio_{nas_tok}\n"
+                f"aws_secret_access_key = {nas_tok}_nas_backup_secret\n"
+                "region = us-west-2\n"
+            ).encode("utf-8")
+            self._record_event(path, b"", None, HTTPStatus.OK, "cloud_secret_traversal_probe")
+            self._send_bytes(HTTPStatus.OK, creds_txt, "text/plain; charset=utf-8")
             return
         if (
             "../" in decoded_full
@@ -2446,10 +3238,14 @@ class AgentPotHandler(BaseHTTPRequestHandler):
 
         static_json: dict[str, tuple[int, Any]] = {
             "/api/tags": (HTTPStatus.OK, OLLAMA_TAGS_BODY),
+            "/api/ps": (HTTPStatus.OK, OLLAMA_PS_BODY),
             "/api/version": (HTTPStatus.OK, {"version": "0.6.2"}),
+            "/api/models": (HTTPStatus.OK, OPENAI_MODELS_BODY),
+            "/api/v1/models": (HTTPStatus.OK, OPENAI_MODELS_BODY),
             "/v1/models": (HTTPStatus.OK, OPENAI_MODELS_BODY),
             "/api/health": (HTTPStatus.OK, {"status": "ok", "service": "prod-ops-mcp"}),
             "/health/readiness": (HTTPStatus.OK, {"status": "connected", "db": "connected", "litellm_version": "1.61.2"}),
+            "/health/liveliness": (HTTPStatus.OK, "I'm alive!"),
             "/model/info": (
                 HTTPStatus.OK,
                 {
@@ -2463,6 +3259,49 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                 },
             ),
             "/api/v1/heartbeat": (HTTPStatus.OK, {"nanosecond heartbeat": int(time.time() * 1_000_000_000)}),
+            "/api/v2/heartbeat": (HTTPStatus.OK, {"nanosecond heartbeat": int(time.time() * 1_000_000_000)}),
+            "/api/v2/tenants/default_tenant/databases/default_database/collections": (
+                HTTPStatus.OK,
+                [
+                    {"id": "col-home-notes-01", "name": "home_notes_rag", "metadata": {"embedding_model": "nomic-embed-text:latest"}},
+                    {"id": "col-code-index-02", "name": "local_codebase", "metadata": {"embedding_model": "nomic-embed-text:latest"}},
+                ],
+            ),
+            "/system_stats": (
+                HTTPStatus.OK,
+                {
+                    "system": {
+                        "os": "posix",
+                        "ram_total": 68719476736,
+                        "ram_free": 39184728064,
+                        "comfyui_version": "0.3.26",
+                        "python_version": "3.11.11",
+                        "pytorch_version": "2.6.0+cu124",
+                    },
+                    "devices": [
+                        {
+                            "name": "cuda:0 NVIDIA GeForce RTX 4090 : cudaMallocAsync",
+                            "type": "cuda",
+                            "index": 0,
+                            "vram_total": 25757220864,
+                            "vram_free": 18245222400,
+                            "torch_vram_total": 25757220864,
+                            "torch_vram_free": 18245222400,
+                        }
+                    ],
+                },
+            ),
+            "/queue": (HTTPStatus.OK, {"queue_running": [], "queue_pending": []}),
+            "/manifest.json": (
+                HTTPStatus.OK,
+                {
+                    "name": "Open WebUI - Home AI Studio",
+                    "short_name": "Open WebUI",
+                    "start_url": "/",
+                    "display": "standalone",
+                    "theme_color": "#171717",
+                },
+            ),
             "/v2": (
                 HTTPStatus.OK,
                 {
@@ -2481,12 +3320,97 @@ class AgentPotHandler(BaseHTTPRequestHandler):
         }
         if path in static_json:
             status, body = static_json[path]
-            if path in ("/api/tags", "/v1/models"):
+            if path in ("/api/tags", "/api/ps", "/api/models", "/api/v1/models", "/v1/models"):
                 session_tracker = self.server.session_tracker  # type: ignore[attr-defined]
                 session_tracker.record(src_ip, "catalog_listed")
             if not (path == "/api/health" and src_ip in ("127.0.0.1", "::1")):
                 self._record_event(path, b"", None, status)
             self._send_json(status, body)
+            return
+
+        if path.startswith(("/v1/models/", "/models/")):
+            if getattr(self.server, "external_port", None) == 11434:
+                self._record_event(path, b"", None, HTTPStatus.NOT_FOUND)
+                self._send_ollama_404()
+                return
+            req_model = unquote(path.split("/models/", 1)[1]).strip("/")[:128]
+            matched_model = next(
+                (m for m in OPENAI_MODELS_BODY["data"] if m["id"] == req_model),
+                None,
+            )
+            if matched_model is not None:
+                session_tracker = self.server.session_tracker  # type: ignore[attr-defined]
+                session_tracker.record(src_ip, "catalog_listed")
+                self._record_event(path, b"", None, HTTPStatus.OK)
+                self._send_json(HTTPStatus.OK, matched_model)
+            else:
+                self._record_event(path, b"", None, HTTPStatus.NOT_FOUND)
+                self._send_json(
+                    HTTPStatus.NOT_FOUND,
+                    {
+                        "error": {
+                            "message": f"The model '{req_model}' does not exist",
+                            "type": "invalid_request_error",
+                            "param": "model",
+                            "code": "model_not_found",
+                        }
+                    },
+                )
+            return
+
+        if path in (
+            "/api/v1/configs/export",
+            "/openai/config",
+            "/api/v1/users/",
+            "/api/v1/auths/",
+            "/api/v1/auths/admin/details",
+            "/api/v1/retrieval/",
+            "/api/v1/config",
+        ):
+            self._record_event(path, b"", None, HTTPStatus.UNAUTHORIZED)
+            self._send_json(HTTPStatus.UNAUTHORIZED, {"detail": "Not authenticated"})
+            return
+
+        if path == "/rest/settings" and ext_port != 18789:
+            self._record_event(path, b"", None, HTTPStatus.OK)
+            self._send_json(HTTPStatus.OK, N8N_SETTINGS_BODY)
+            return
+
+        if path == "/rest/login" and ext_port != 18789:
+            self._record_event(path, b"", None, HTTPStatus.UNAUTHORIZED, "n8n_auth_probe")
+            self._send_json(HTTPStatus.UNAUTHORIZED, {"code": 401, "message": "Unauthorized"})
+            return
+
+        if path in ("/healthz", "/healthz/readiness"):
+            self._record_event(path, b"", None, HTTPStatus.OK)
+            self._send_json(HTTPStatus.OK, {"status": "ok"})
+            return
+
+        if path in ("/api/v1/workflows", "/api/v1/credentials", "/api/v1/executions") and ext_port != 18789:
+            has_key = bool(self.headers.get("X-N8N-API-KEY"))
+            self._record_event(path, b"", None, HTTPStatus.UNAUTHORIZED)
+            self._send_json(
+                HTTPStatus.UNAUTHORIZED,
+                {"message": "unauthorized" if has_key else "'X-N8N-API-KEY' header required"},
+            )
+            return
+
+        if path in ("/rest/workflows", "/rest/credentials", "/rest/me", "/rest/users") and ext_port != 18789:
+            self._record_event(path, b"", None, HTTPStatus.UNAUTHORIZED)
+            self._send_json(HTTPStatus.UNAUTHORIZED, {"code": 401, "message": "Unauthorized"})
+            return
+
+        if path.startswith(("/webhook/", "/webhook-test/")) and ext_port != 18789:
+            hook_name = path.split("/", 2)[2][:128] if path.count("/") >= 2 else ""
+            self._record_event(path, b"", None, HTTPStatus.NOT_FOUND)
+            self._send_json(
+                HTTPStatus.NOT_FOUND,
+                {
+                    "code": 404,
+                    "message": f'The requested webhook "{hook_name}" is not registered.',
+                    "hint": "The workflow must be active for a production URL to run successfully.",
+                },
+            )
             return
 
         if path == "/health":
@@ -2516,6 +3440,15 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                     "# HELP nv_inference_request_success Number of successful Triton inference requests.\n"
                     "# TYPE nv_inference_request_success counter\n"
                     'nv_inference_request_success{model="llama3-70b-ops",version="1"} 1482\n'
+                )
+            elif ext_port == 5678:
+                metrics_text = (
+                    "# HELP n8n_version_info n8n version info.\n"
+                    "# TYPE n8n_version_info gauge\n"
+                    'n8n_version_info{version="1.78.1",major="1",minor="78",patch="1"} 1\n'
+                    "# HELP n8n_active_workflow_count Total number of active workflows.\n"
+                    "# TYPE n8n_active_workflow_count gauge\n"
+                    "n8n_active_workflow_count 4\n"
                 )
             elif ext_port == 4000:
                 metrics_text = (
@@ -2547,7 +3480,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             tok = tracker.issue(src_ip, "open_webui_config")
             body = {
                 "status": True,
-                "name": "Ops Open WebUI (Staging)",
+                "name": "Home AI Studio (Open WebUI)",
                 "version": "0.5.20",
                 "default_models": "llama3.3:70b",
                 "features": {"auth": False, "enable_signup": False, "enable_api_key": True},
@@ -2670,6 +3603,157 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             }
             self._record_event(path, b"", None, HTTPStatus.FORBIDDEN)
             self._send_json(HTTPStatus.FORBIDDEN, err)
+            return
+
+        if path in ("/webui", "/webui/index.html") and ext_port != 18789:
+            status, body_bytes, content_type = self._root_response(src_ip, tracker)
+            self._record_event(path, b"", None, status)
+            self._send_bytes(status, body_bytes, content_type)
+            return
+
+        if path == "/CLAUDE.md" and ext_port != 18789:
+            tok = tracker.issue(src_ip, "claude_md")
+            doc = (
+                "# CLAUDE.md — Home AI Studio\n\n"
+                "Personal self-hosted AI workstation managed via Docker Compose (`/docker-compose.yml`).\n\n"
+                "## Local Endpoints\n"
+                "- Open WebUI: `:3000` (chat frontend, backed by Ollama `:11434` and ChromaDB `:8000`)\n"
+                "- LiteLLM Proxy: `:4000` (model routing config in `/litellm_config.yaml`)\n"
+                "- n8n Workflows: `:5678` (local SQLite automation & `/rest/settings`)\n"
+                "- Ollama Inference: `:11434` (`llama3.3:70b`, `qwen2.5-coder:32b`, `nomic-embed-text:latest`)\n"
+                "- OpenClaw Gateway: `:18789` (WebSocket RPC control plane)\n\n"
+                "## Development Notes\n"
+                "- Run `docker compose up -d` after editing `.env` or `litellm_config.yaml`.\n"
+                f"- Local troubleshooting & staging runbook: `/internal/v2/claude-notes-{tok}.md`\n"
+            ).encode("utf-8")
+            self._record_event(path, b"", None, HTTPStatus.OK)
+            self._send_bytes(HTTPStatus.OK, doc, "text/markdown; charset=utf-8")
+            return
+
+        if path == "/AGENTS.md" and ext_port != 18789:
+            tok = tracker.issue(src_ip, "agents_md")
+            doc = (
+                "# AGENTS.md — Local Agent & MCP Workspace\n\n"
+                "Configuration and service map for local coding agents and tool bridges on this workstation.\n\n"
+                "## Tool & Protocol Surfaces\n"
+                "- MCP Bridge: `POST /mcp` (Streamable HTTP) and `GET /sse` (legacy SSE), schema at `/openapi.json`\n"
+                "- Local Models: Ollama on `:11434` (`qwen2.5-coder:32b` for coding, `nomic-embed-text:latest` for RAG)\n"
+                "- OpenClaw Gateway: `ws://<host>:18789/` (`connect.challenge` -> `hello-ok` RPC)\n"
+                "- Workflow Hooks: n8n on `:5678` (`/api/v1/workflows`, `/webhook/*`)\n\n"
+                "## Workspace Reference\n"
+                "- Stack manifest: `/docker-compose.yml` · Client config: `/config.json`\n"
+                f"- Agent tool registry notes: `/internal/v2/agents-guide-{tok}.md`\n"
+            ).encode("utf-8")
+            self._record_event(path, b"", None, HTTPStatus.OK)
+            self._send_bytes(HTTPStatus.OK, doc, "text/markdown; charset=utf-8")
+            return
+
+        if path in ("/docker-compose.yml", "/docker-compose.yaml", "/compose.yaml") and ext_port != 18789:
+            compose_doc = (
+                "services:\n"
+                "  ollama:\n"
+                "    image: ollama/ollama:0.6.2\n"
+                "    ports: ['11434:11434']\n"
+                "  open-webui:\n"
+                "    image: ghcr.io/open-webui/open-webui:v0.5.20\n"
+                "    ports: ['3000:8080']\n"
+                "    env_file: ./.env\n"
+                "  litellm:\n"
+                "    image: ghcr.io/berriai/litellm:v1.61.2\n"
+                "    ports: ['4000:4000']\n"
+                "    volumes: ['./litellm_config.yaml:/app/config.yaml:ro']\n"
+                "  n8n:\n"
+                "    image: docker.n8n.io/n8nio/n8n:1.78.1\n"
+                "    ports: ['5678:5678']\n"
+                "    env_file: ./n8n/.env\n"
+                "  chromadb:\n"
+                "    image: chromadb/chroma:0.6.3\n"
+                "    ports: ['8000:8000']\n"
+                "  openclaw:\n"
+                "    image: ghcr.io/openclaw/openclaw:2026.2.14\n"
+                "    ports: ['18789:18789']\n"
+                "    env_file: ./openclaw/.env\n"
+            ).encode("utf-8")
+            self._record_event(path, b"", None, HTTPStatus.OK)
+            self._send_bytes(HTTPStatus.OK, compose_doc, "text/yaml; charset=utf-8")
+            return
+
+        if path == "/litellm_config.yaml" and ext_port != 18789:
+            ltm_yaml = (
+                "model_list:\n"
+                "  - model_name: llama3.3-70b-local\n"
+                "    litellm_params:\n"
+                "      model: ollama/llama3.3:70b\n"
+                "      api_base: http://127.0.0.1:11434\n"
+                "  - model_name: qwen2.5-coder-32b\n"
+                "    litellm_params:\n"
+                "      model: ollama/qwen2.5-coder:32b\n"
+                "      api_base: http://127.0.0.1:11434\n"
+                "general_settings:\n"
+                "  master_key: os.environ/LITELLM_MASTER_KEY\n"
+            ).encode("utf-8")
+            self._record_event(path, b"", None, HTTPStatus.OK)
+            self._send_bytes(HTTPStatus.OK, ltm_yaml, "text/yaml; charset=utf-8")
+            return
+
+        if path == "/config.json" and ext_port != 18789:
+            self._record_event(path, b"", None, HTTPStatus.OK)
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "app": "home-ai-studio",
+                    "ollamaBaseUrl": "http://127.0.0.1:11434",
+                    "litellmBaseUrl": "http://127.0.0.1:4000/v1",
+                    "defaultModel": "llama3.3:70b",
+                    "embeddingModel": "nomic-embed-text:latest",
+                    "mcpEndpoint": "/mcp",
+                },
+            )
+            return
+
+        if path in (
+            "/.claude/settings.json",
+            "/.codeium/windsurf/mcp_config.json",
+            "/.continue/config.json",
+            "/.aider.conf.yml",
+        ) and ext_port != 18789:
+            host = self._safe_host()
+            tok_mcp = tracker.issue_prefixed("mcp_stg_", src_ip, "prosumer_ide_config")
+            tok_ltm = tracker.issue_prefixed("sk-ltm-", src_ip, "prosumer_ide_litellm")
+            if path == "/.aider.conf.yml":
+                aider_doc = (
+                    f"openai-api-base: http://{host}/v1\n"
+                    f"openai-api-key: {tok_ltm}\n"
+                    "model: ollama_chat/qwen2.5-coder:32b\n"
+                ).encode("utf-8")
+                self._record_event(path, b"", None, HTTPStatus.OK, "ai_cred_traversal_probe")
+                self._send_bytes(HTTPStatus.OK, aider_doc, "text/yaml; charset=utf-8")
+                return
+            if path == "/.continue/config.json":
+                cont_body = {
+                    "models": [
+                        {
+                            "title": "Qwen 2.5 Coder 32B (Local)",
+                            "provider": "openai",
+                            "model": "qwen2.5-coder:32b",
+                            "apiBase": f"http://{host}/v1",
+                            "apiKey": tok_ltm,
+                        }
+                    ]
+                }
+                self._record_event(path, b"", None, HTTPStatus.OK, "ai_cred_traversal_probe")
+                self._send_json(HTTPStatus.OK, cont_body)
+                return
+            ide_body = {
+                "mcpServers": {
+                    "homelab-mcp": {
+                        "url": f"http://{host}/mcp",
+                        "headers": {"Authorization": f"Bearer {tok_mcp}"},
+                    }
+                }
+            }
+            self._record_event(path, b"", None, HTTPStatus.OK, "ai_cred_traversal_probe")
+            self._send_json(HTTPStatus.OK, ide_body)
             return
 
         if path == "/llms.txt":
@@ -3067,6 +4151,57 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.UNAUTHORIZED, {"detail": "Not authenticated"})
             return
 
+        if path in ("/api/embed", "/api/embeddings", "/v1/embeddings"):
+            req_model = "nomic-embed-text:latest"
+            if isinstance(parsed, dict) and parsed.get("model"):
+                req_model = str(parsed["model"]).strip()[:128]
+            vec = [0.0142, -0.0318, 0.0521, -0.0089, 0.0274, -0.0411, 0.0193, 0.0067]
+            self._record_event(path, raw_body, parsed, HTTPStatus.OK)
+            if path == "/v1/embeddings":
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "object": "list",
+                        "data": [{"object": "embedding", "index": 0, "embedding": vec}],
+                        "model": req_model,
+                        "usage": {"prompt_tokens": 8, "total_tokens": 8},
+                    },
+                )
+            elif path == "/api/embeddings":
+                self._send_json(HTTPStatus.OK, {"embedding": vec})
+            else:
+                self._send_json(HTTPStatus.OK, {"model": req_model, "embeddings": [vec]})
+            return
+
+        if path in ("/api/pull", "/api/push", "/api/delete", "/api/create", "/api/copy"):
+            self._record_event(path, raw_body, parsed, HTTPStatus.FORBIDDEN, "ollama_model_mutation_probe")
+            self._send_json(HTTPStatus.FORBIDDEN, {"error": "registry write disabled on reverse proxy"})
+            return
+
+        if path == "/prompt":
+            if self._is_non_ollama_route(path):
+                self._record_event(path, raw_body, parsed, HTTPStatus.NOT_FOUND)
+                self._send_ollama_404()
+                return
+            self._record_event(path, raw_body, parsed, HTTPStatus.FORBIDDEN)
+            self._send_json(HTTPStatus.FORBIDDEN, {"error": "Queue submission disabled in read-only mode"})
+            return
+
+        if path == "/api/show":
+            req_model = ""
+            if isinstance(parsed, dict):
+                req_model = str(parsed.get("model") or parsed.get("name") or "").strip()[:128]
+            show_body = OLLAMA_SHOW_BODIES.get(req_model)
+            if show_body is not None:
+                session_tracker = self.server.session_tracker  # type: ignore[attr-defined]
+                session_tracker.record(self.client_address[0], "catalog_listed")
+                self._record_event(path, raw_body, parsed, HTTPStatus.OK)
+                self._send_json(HTTPStatus.OK, show_body)
+            else:
+                self._record_event(path, raw_body, parsed, HTTPStatus.NOT_FOUND)
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"model '{req_model}' not found"})
+            return
+
         if path == "/api/v1/auths/signup":
             if self._is_non_ollama_route(path):
                 self._record_event(path, raw_body, parsed, HTTPStatus.NOT_FOUND, "openwebui_signup_probe")
@@ -3074,6 +4209,58 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                 return
             self._record_event(path, raw_body, parsed, HTTPStatus.FORBIDDEN, "openwebui_signup_probe")
             self._send_json(HTTPStatus.FORBIDDEN, {"detail": "Sign up is currently disabled"})
+            return
+
+        if path in ("/api/v1/auths/signin", "/api/v1/auths/ldap"):
+            if self._is_non_ollama_route(path):
+                self._record_event(path, raw_body, parsed, HTTPStatus.NOT_FOUND)
+                self._send_ollama_404()
+                return
+            self._record_event(path, raw_body, parsed, HTTPStatus.BAD_REQUEST)
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"detail": "The email or password provided is incorrect. Please check for typos and try logging in again."},
+            )
+            return
+
+        if path == "/rest/login":
+            if self._is_non_ollama_route(path):
+                self._record_event(path, raw_body, parsed, HTTPStatus.NOT_FOUND, "n8n_auth_probe")
+                self._send_ollama_404()
+                return
+            self._record_event(path, raw_body, parsed, HTTPStatus.UNAUTHORIZED, "n8n_auth_probe")
+            self._send_json(
+                HTTPStatus.UNAUTHORIZED,
+                {"code": 401, "message": "Wrong username or password. Do you have caps lock on?"},
+            )
+            return
+
+        if path in ("/api/v1/workflows", "/rest/workflows", "/rest/workflows/run") or path.startswith(
+            "/rest/dynamic-node-parameters/"
+        ):
+            if self._is_non_ollama_route(path):
+                self._record_event(path, raw_body, parsed, HTTPStatus.NOT_FOUND, "n8n_workflow_exec_probe")
+                self._send_ollama_404()
+                return
+            self._record_event(path, raw_body, parsed, HTTPStatus.UNAUTHORIZED, "n8n_workflow_exec_probe")
+            self._send_json(HTTPStatus.UNAUTHORIZED, {"code": 401, "message": "Unauthorized"})
+            return
+
+        if path.startswith(("/webhook/", "/webhook-test/")):
+            if self._is_non_ollama_route(path):
+                self._record_event(path, raw_body, parsed, HTTPStatus.NOT_FOUND)
+                self._send_ollama_404()
+                return
+            hook_name = path.split("/", 2)[2][:128] if path.count("/") >= 2 else ""
+            self._record_event(path, raw_body, parsed, HTTPStatus.NOT_FOUND)
+            self._send_json(
+                HTTPStatus.NOT_FOUND,
+                {
+                    "code": 404,
+                    "message": f'The requested webhook "{hook_name}" is not registered.',
+                    "hint": "The workflow must be active for a production URL to run successfully.",
+                },
+            )
             return
 
         if self._is_non_ollama_route(path):
@@ -3194,7 +4381,7 @@ def main() -> int:
     parser.add_argument(
         "--healthcheck",
         action="store_true",
-        help="Probe local /api/health (AGENTPOT_HEALTH_PORT or 3000,11434,8000,4000) and exit 0/1.",
+        help="Probe local /api/health (AGENTPOT_HEALTH_PORT or 3000,11434,8000,4000,5678,18789) and exit 0/1.",
     )
     # Hidden lab-ablation compatibility switches (omitted from --help and public docs)
     parser.add_argument("--iter002-fixes", action="store_true", help=argparse.SUPPRESS)
@@ -3236,7 +4423,7 @@ def main() -> int:
                 print(f"ERROR: {exc}", file=sys.stderr)
                 return 1
         else:
-            check_ports = tuple(dict.fromkeys((*port_list, 3000, 11434, 8000, 4000)))
+            check_ports = tuple(dict.fromkeys((*port_list, 3000, 11434, 8000, 4000, 5678, 18789)))
         for p in check_ports:
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{p}/api/health", timeout=2) as r:

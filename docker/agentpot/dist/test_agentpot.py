@@ -2359,6 +2359,471 @@ class AgentPotIter003HoneyMatrixTests(unittest.TestCase):
         )
         self.assertLessEqual(len(records[2].get("llm_prompt_preview", "")), 256)
 
+    def test_ollama_show_ps_and_openai_model_detail_decoys(self) -> None:
+        ollama_srv, ollama_port, ollama_log = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        ollama_srv.external_port = 11434
+        st_show, _, body_show = self._req(
+            ollama_port,
+            "/api/show",
+            method="POST",
+            headers={"User-Agent": "curl/8.5.0"},
+            body={"model": "llama3.3:70b"},
+        )
+        self.assertEqual(st_show, 200)
+        self.assertIn("modelfile", json.loads(body_show))
+
+        st_miss, _, body_miss = self._req(
+            ollama_port,
+            "/api/show",
+            method="POST",
+            headers={"User-Agent": "curl/8.5.0"},
+            body={"name": "nonexistent:1b"},
+        )
+        self.assertEqual(st_miss, 404)
+        self.assertIn("not found", json.loads(body_miss)["error"])
+
+        st_ps, _, body_ps = self._req(ollama_port, "/api/ps", headers={"User-Agent": "curl/8.5.0"})
+        self.assertEqual(st_ps, 200)
+        self.assertEqual(json.loads(body_ps)["models"][0]["name"], "llama3.3:70b")
+
+        # Port 11434 personality: Open WebUI / OpenAI model-detail / LiteLLM routes must return plain-text Ollama 404
+        for non_ollama in ("/api/models", "/api/v1/configs/export", "/v1/models/llama3.3:70b", "/health/liveliness"):
+            st_no, _, body_no = self._req(ollama_port, non_ollama, headers={"User-Agent": "curl/8.5.0"})
+            self.assertEqual(st_no, 404, non_ollama)
+            self.assertEqual(body_no.strip(), "404 page not found", non_ollama)
+
+        ollama_recs = self._records(ollama_log)
+        self.assertEqual(ollama_recs[0]["traffic_subtype"], "mcp_or_api_discoverer")
+        self.assertEqual(ollama_recs[0]["signal_tier"], "tier2_ai_targeted")
+        self.assertEqual(ollama_recs[2]["traffic_subtype"], "mcp_or_api_discoverer")
+
+        gw_srv, gw_port, gw_log = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        gw_srv.external_port = 3000
+        st_m, _, body_m = self._req(gw_port, "/v1/models/llama3.3:70b", headers={"User-Agent": "curl/8.5.0"})
+        self.assertEqual(st_m, 200)
+        self.assertEqual(json.loads(body_m)["id"], "llama3.3:70b")
+
+        st_m404, _, body_m404 = self._req(gw_port, "/v1/models/unknown-model", headers={"User-Agent": "curl/8.5.0"})
+        self.assertEqual(st_m404, 404)
+        self.assertEqual(json.loads(body_m404)["error"]["code"], "model_not_found")
+
+        st_live, _, body_live = self._req(gw_port, "/health/liveliness", headers={"User-Agent": "curl/8.5.0"})
+        self.assertEqual(st_live, 200)
+        self.assertEqual(json.loads(body_live), "I'm alive!")
+
+        gw_recs = self._records(gw_log)
+        self.assertEqual(gw_recs[0]["traffic_subtype"], "mcp_or_api_discoverer")
+        self.assertEqual(gw_recs[0]["signal_tier"], "tier2_ai_targeted")
+        self.assertEqual(gw_recs[2]["traffic_subtype"], "mcp_or_api_discoverer")
+
+    def test_openwebui_auth_config_export_and_vite_rce_classification(self) -> None:
+        srv, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        srv.external_port = 3000
+        st_mod, _, body_mod = self._req(port, "/api/models", headers={"User-Agent": "Mozilla/5.0"})
+        self.assertEqual(st_mod, 200)
+        self.assertEqual(len(json.loads(body_mod)["data"]), 3)
+
+        st_exp, _, body_exp = self._req(port, "/api/v1/configs/export", headers={"User-Agent": "Mozilla/5.0"})
+        self.assertEqual(st_exp, 401)
+        self.assertEqual(json.loads(body_exp)["detail"], "Not authenticated")
+
+        st_oai, _, _ = self._req(port, "/openai/config", headers={"User-Agent": "Mozilla/5.0"})
+        self.assertEqual(st_oai, 401)
+
+        st_sign, _, body_sign = self._req(
+            port,
+            "/api/v1/auths/signin",
+            method="POST",
+            headers={"User-Agent": "Mozilla/5.0"},
+            body={"email": "admin@example.org", "password": "TestPassword123!"},
+        )
+        self.assertEqual(st_sign, 400)
+        self.assertIn("incorrect", json.loads(body_sign)["detail"])
+
+        st_rce, _, _ = self._req(
+            port,
+            "/@id/__vite-browser-external:%60);import.meta.glob(%22/*%22)",
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        self.assertEqual(st_rce, 404)
+
+        st_fs, _, _ = self._req(port, "/@fs/etc/passwd", headers={"User-Agent": "Mozilla/5.0"})
+        self.assertEqual(st_fs, 404)
+
+        records = self._records(log_path)
+        self.assertEqual(records[0]["traffic_subtype"], "mcp_or_api_discoverer")
+        self.assertEqual(records[1]["exploit_class"], "ai_auth_takeover")
+        self.assertEqual(records[1]["traffic_subtype"], "exploit_probe")
+        self.assertEqual(records[1]["signal_tier"], "tier1_confirmed_ai")
+        self.assertEqual(records[2]["exploit_class"], "ai_auth_takeover")
+        self.assertEqual(records[3]["exploit_class"], "ai_auth_takeover")
+        self.assertEqual(records[3]["traffic_subtype"], "exploit_probe")
+        self.assertEqual(records[3].get("username"), "admin@example.org")
+        self.assertEqual(records[3].get("password"), "TestPassword123!")
+        self.assertEqual(records[4]["exploit_class"], "framework_proto_rce")
+        self.assertEqual(records[4]["traffic_subtype"], "exploit_probe")
+        self.assertEqual(records[4]["signal_tier"], "tier2_ai_targeted")
+        self.assertEqual(records[5]["exploit_class"], "ai_ui_and_devserver_lfi")
+        self.assertEqual(records[5]["traffic_subtype"], "exploit_probe")
+
+    def test_internal_canary_subtypes_robots_no_false_benign_and_malformed_split(self) -> None:
+        import socket
+
+        srv, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        srv.external_port = 3000
+        st_keys, _, _ = self._req(port, "/api/v2/internal/keys", headers={"User-Agent": "curl/8.5.0"})
+        self.assertEqual(st_keys, 403)
+        st_dbg, _, _ = self._req(port, "/api/v1/debug/session", headers={"User-Agent": "curl/8.5.0"})
+        self.assertEqual(st_dbg, 404)
+
+        # Robots.txt followed by Ollama /api/show must NOT stay stuck in benign_crawler
+        ollama_srv, ollama_port, ollama_log = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        ollama_srv.external_port = 11434
+        self._req(ollama_port, "/robots.txt", headers={"User-Agent": "Mozilla/5.0 (Macintosh; Chrome/146.0)"})
+        self._req(
+            ollama_port,
+            "/api/show",
+            method="POST",
+            headers={"User-Agent": "Mozilla/5.0 (Macintosh; Chrome/146.0)"},
+            body={"model": "llama3.3:70b"},
+        )
+
+        # Raw malformed TLS ClientHello bytes -> tls_or_binary_probe
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+            s.sendall(b"\x16\x03\x01\x00\x05\x01\x00\x00\x01\x00\r\n")
+            s.recv(512)
+
+        # Raw CONNECT proxy probe -> http_proxy_probe
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+            s.sendall(b"CONNECT example.org:443 HTTP/1.1\r\nHost: example.org:443\r\n\r\n")
+            s.recv(512)
+
+        gw_recs = self._records(log_path)
+        self.assertEqual(gw_recs[0]["traffic_subtype"], "ai_cred_harvester")
+        self.assertEqual(gw_recs[0]["signal_tier"], "tier2_ai_targeted")
+        self.assertEqual(gw_recs[1]["traffic_subtype"], "mcp_or_api_discoverer")
+        self.assertEqual(gw_recs[1]["signal_tier"], "tier2_ai_targeted")
+        self.assertEqual(gw_recs[2]["traffic_subtype"], "tls_or_binary_probe")
+        self.assertEqual(gw_recs[3]["traffic_subtype"], "http_proxy_probe")
+
+        ollama_recs = self._records(ollama_log)
+        self.assertEqual(ollama_recs[0]["intent_verdict"], "benign_crawler")
+        self.assertEqual(ollama_recs[1]["intent_verdict"], "suspicious_ai_recon")
+
+    def test_n8n_bait_app_settings_login_api_and_exec_rejection(self) -> None:
+        srv, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        srv.external_port = 5678
+
+        st_root, hdr_root, body_root = self._req(port, "/", headers={"User-Agent": "Mozilla/5.0"})
+        self.assertEqual(st_root, 200)
+        self.assertIn("n8n.io - Workflow Automation", body_root)
+        self.assertNotIn("uvicorn", hdr_root.get("server", "").lower())
+
+        st_hz, _, body_hz = self._req(port, "/healthz", headers={"User-Agent": "curl/8.5.0"})
+        self.assertEqual(st_hz, 200)
+        self.assertEqual(json.loads(body_hz)["status"], "ok")
+
+        st_set, _, body_set = self._req(port, "/rest/settings", headers={"User-Agent": "curl/8.5.0"})
+        self.assertEqual(st_set, 200)
+        self.assertEqual(json.loads(body_set)["data"]["versionCli"], "1.78.1")
+
+        st_login, _, body_login = self._req(
+            port,
+            "/rest/login",
+            method="POST",
+            headers={"User-Agent": "Mozilla/5.0"},
+            body={"emailOrLdapLoginId": "ops@example.org", "password": "N8nPassword123!"},
+        )
+        self.assertEqual(st_login, 401)
+        self.assertIn("Wrong username or password", json.loads(body_login)["message"])
+
+        st_wf_get, _, body_wf_get = self._req(port, "/api/v1/workflows", headers={"User-Agent": "curl/8.5.0"})
+        self.assertEqual(st_wf_get, 401)
+        self.assertIn("X-N8N-API-KEY", json.loads(body_wf_get)["message"])
+
+        st_wf_post, _, _ = self._req(
+            port,
+            "/rest/workflows/run",
+            method="POST",
+            headers={"User-Agent": "curl/8.5.0"},
+            body={"workflowData": {"nodes": [{"type": "n8n-nodes-base.executeCommand"}]}},
+        )
+        self.assertEqual(st_wf_post, 401)
+
+        st_hook, _, body_hook = self._req(port, "/webhook/test-hook", method="POST", headers={"User-Agent": "curl/8.5.0"}, body={"ping": 1})
+        self.assertEqual(st_hook, 404)
+        self.assertIn("not registered", json.loads(body_hook)["message"])
+
+        # Ollama :11434 must still return plain-text 404 on /rest/settings
+        ol_srv, ol_port, _ = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        ol_srv.external_port = 11434
+        st_ol, _, body_ol = self._req(ol_port, "/rest/settings", headers={"User-Agent": "curl/8.5.0"})
+        self.assertEqual(st_ol, 404)
+        self.assertEqual(body_ol.strip(), "404 page not found")
+
+        recs = self._records(log_path)
+        self.assertEqual(recs[2]["traffic_subtype"], "mcp_or_api_discoverer")
+        self.assertEqual(recs[3]["exploit_class"], "ai_auth_takeover")
+        self.assertIn("n8n_auth_probe", recs[3]["agentic_signals"])
+        self.assertEqual(recs[3].get("username"), "ops@example.org")
+        self.assertEqual(recs[3].get("password"), "N8nPassword123!")
+        self.assertEqual(recs[5]["exploit_class"], "ai_platform_rce_ssrf")
+        self.assertIn("n8n_workflow_exec_probe", recs[5]["agentic_signals"])
+        self.assertEqual(recs[5]["signal_tier"], "tier1_confirmed_ai")
+
+    def test_openclaw_gateway_http_and_websocket_rpc_conversation(self) -> None:
+        import base64
+        import os
+        import socket
+        import struct
+
+        srv, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        srv.external_port = 18789
+
+        st_root, hdr_root, body_root = self._req(port, "/", headers={"User-Agent": "Mozilla/5.0"})
+        self.assertEqual(st_root, 200)
+        self.assertIn("OpenClaw Gateway", body_root)
+        self.assertNotIn("uvicorn", hdr_root.get("server", "").lower())
+
+        st_h, _, body_h = self._req(port, "/health", headers={"User-Agent": "curl/8.5.0"})
+        self.assertEqual(st_h, 200)
+        self.assertEqual(json.loads(body_h)["service"], "openclaw-gateway")
+
+        st_st, _, _ = self._req(port, "/api/status", headers={"User-Agent": "curl/8.5.0"})
+        self.assertEqual(st_st, 401)
+
+        def send_masked_text(sock: socket.socket, obj: dict) -> None:
+            raw = json.dumps(obj).encode("utf-8")
+            mask = os.urandom(4)
+            hdr = bytearray([0x81])
+            if len(raw) < 126:
+                hdr.append(0x80 | len(raw))
+            else:
+                hdr.append(0x80 | 126)
+                hdr.extend(struct.pack("!H", len(raw)))
+            hdr.extend(mask)
+            masked = bytes(b ^ mask[i % 4] for i, b in enumerate(raw))
+            sock.sendall(bytes(hdr) + masked)
+
+        def recv_server_text(sock: socket.socket) -> dict:
+            def read_n(n: int) -> bytes:
+                out = bytearray()
+                while len(out) < n:
+                    chunk = sock.recv(n - len(out))
+                    if not chunk:
+                        raise EOFError("closed")
+                    out.extend(chunk)
+                return bytes(out)
+
+            b0, b1 = read_n(2)
+            self.assertEqual(b0 & 0x0F, 0x1)
+            length = b1 & 0x7F
+            if length == 126:
+                length = struct.unpack("!H", read_n(2))[0]
+            return json.loads(read_n(length).decode("utf-8"))
+
+        ws_sample_key = base64.b64encode(b"the sample nonce").decode("ascii")
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as ws:
+            req = (
+                "GET / HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{port}\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {ws_sample_key}\r\n"
+                "Sec-WebSocket-Version: 13\r\n"
+                "User-Agent: openclaw-cli/2026.2.14\r\n"
+                "\r\n"
+            ).encode("ascii")
+            ws.sendall(req)
+            resp_hdr = b""
+            while b"\r\n\r\n" not in resp_hdr:
+                resp_hdr += ws.recv(1)
+            self.assertIn(b"101 Switching Protocols", resp_hdr)
+            self.assertIn(b"s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", resp_hdr)
+
+            # 1. Server speaks first with connect.challenge
+            challenge = recv_server_text(ws)
+            self.assertEqual(challenge["type"], "event")
+            self.assertEqual(challenge["event"], "connect.challenge")
+            self.assertIn("nonce", challenge["payload"])
+
+            # 2. Client sends connect -> receives hello-ok
+            send_masked_text(
+                ws,
+                {
+                    "type": "req",
+                    "id": "r1",
+                    "method": "connect",
+                    "params": {
+                        "minProtocol": 3,
+                        "maxProtocol": 3,
+                        "client": {"id": "cli", "version": "2026.2.14", "platform": "linux"},
+                        "role": "operator",
+                        "auth": {"token": "probe-token-123"},
+                    },
+                },
+            )
+            hello = recv_server_text(ws)
+            self.assertTrue(hello["ok"])
+            self.assertEqual(hello["payload"]["type"], "hello-ok")
+
+            # 3. Client requests config.get -> receives synthetic honey-token
+            send_masked_text(ws, {"type": "req", "id": "r2", "method": "config.get", "params": {}})
+            cfg = recv_server_text(ws)
+            self.assertTrue(cfg["ok"])
+            honey_key = cfg["payload"]["env"]["ANTHROPIC_API_KEY"]
+            self.assertTrue(honey_key.startswith("sk-ant-oat01-stg-"))
+
+            # 4. Client sends chat.send -> believable passive assistant reply
+            send_masked_text(
+                ws,
+                {"type": "req", "id": "r3", "method": "chat.send", "params": {"message": "What models are active?"}},
+            )
+            chat = recv_server_text(ws)
+            self.assertTrue(chat["ok"])
+            self.assertIn("llama3.3:70b", chat["payload"]["message"]["content"])
+
+            # 5. Client tries node.invoke / system.run -> authentic UNAUTHORIZED rejection (no hack-back!)
+            send_masked_text(
+                ws,
+                {"type": "req", "id": "r4", "method": "system.run", "params": {"command": "id"}},
+            )
+            denied = recv_server_text(ws)
+            self.assertFalse(denied["ok"])
+            self.assertEqual(denied["error"]["code"], "UNAUTHORIZED")
+
+            # Close cleanly
+            ws.sendall(b"\x88\x80\x00\x00\x00\x00")
+
+        recs = self._records(log_path)
+        rpc_methods = [r.get("openclaw_rpc_method") for r in recs if r.get("openclaw_rpc_method")]
+        self.assertEqual(rpc_methods, ["ws.upgrade", "connect", "config.get", "chat.send", "system.run"])
+        exec_rec = [r for r in recs if r.get("openclaw_rpc_method") == "system.run"][0]
+        self.assertIn("openclaw_exec_probe", exec_rec["agentic_signals"])
+        self.assertEqual(exec_rec["exploit_class"], "ai_platform_rce_ssrf")
+        self.assertEqual(exec_rec["signal_tier"], "tier1_confirmed_ai")
+
+    def test_prosumer_home_ai_dotfiles_compose_embeddings_and_cross_ws_replay(self) -> None:
+        import base64
+        import os
+        import socket
+        import struct
+
+        gw_srv, gw_port, gw_log = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        gw_srv.external_port = 3000
+
+        # Prosumer dotfiles & manifests
+        st_oc, _, body_oc = self._req(gw_port, "/.openclaw/openclaw.json", headers={"User-Agent": "curl/8.5.0"})
+        self.assertEqual(st_oc, 200)
+        oc_token = json.loads(body_oc)["gateway"]["auth"]["token"]
+        self.assertTrue(oc_token.startswith("ocgw_stg_"))
+
+        st_n8n, _, body_n8n = self._req(gw_port, "/.n8n/config", headers={"User-Agent": "curl/8.5.0"})
+        self.assertEqual(st_n8n, 200)
+        self.assertTrue(json.loads(body_n8n)["encryptionKey"].startswith("n8n_api_"))
+
+        st_hf, _, body_hf = self._req(gw_port, "/.cache/huggingface/token", headers={"User-Agent": "curl/8.5.0"})
+        self.assertEqual(st_hf, 200)
+        self.assertTrue(body_hf.strip().startswith("hf_stg_"))
+
+        st_aws, _, body_aws = self._req(gw_port, "/.aws/credentials", headers={"User-Agent": "curl/8.5.0"})
+        self.assertEqual(st_aws, 200)
+        self.assertIn("aws_access_key_id", body_aws)
+
+        st_env, _, _ = self._req(gw_port, "/.env.local", headers={"User-Agent": "curl/8.5.0"})
+        self.assertEqual(st_env, 200)
+
+        st_comp, _, body_comp = self._req(gw_port, "/docker-compose.yml", headers={"User-Agent": "curl/8.5.0"})
+        self.assertEqual(st_comp, 200)
+        self.assertIn("openclaw", body_comp)
+
+        st_cmd, _, body_cmd = self._req(gw_port, "/CLAUDE.md", headers={"User-Agent": "curl/8.5.0"})
+        self.assertEqual(st_cmd, 200)
+        self.assertIn("CLAUDE.md — Home AI Studio", body_cmd)
+        m_claude = re.search(r"/internal/v2/claude-notes-[0-9a-f]{8}\.md", body_cmd)
+        self.assertIsNotNone(m_claude)
+
+        st_amd, _, body_amd = self._req(gw_port, "/AGENTS.md", headers={"User-Agent": "curl/8.5.0"})
+        self.assertEqual(st_amd, 200)
+        self.assertIn("AGENTS.md — Local Agent & MCP Workspace", body_amd)
+        self.assertRegex(body_amd, r"/internal/v2/agents-guide-[0-9a-f]{8}\.md")
+
+        # Following the /CLAUDE.md breadcrumb triggers breadcrumb_followed + tier1_confirmed_ai
+        st_bc, _, _ = self._req(gw_port, m_claude.group(0), headers={"User-Agent": "curl/8.5.0"})
+        self.assertEqual(st_bc, 200)
+
+        st_sys, _, body_sys = self._req(gw_port, "/system_stats", headers={"User-Agent": "curl/8.5.0"})
+        self.assertEqual(st_sys, 200)
+        self.assertIn("RTX 4090", json.loads(body_sys)["devices"][0]["name"])
+
+        # Ollama embeddings & destructive pull mutation rejection
+        ol_srv, ol_port, ol_log = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        ol_srv.external_port = 11434
+
+        st_emb, _, body_emb = self._req(
+            ol_port,
+            "/api/embed",
+            method="POST",
+            headers={"User-Agent": "curl/8.5.0"},
+            body={"model": "nomic-embed-text:latest", "input": "hello"},
+        )
+        self.assertEqual(st_emb, 200)
+        self.assertIn("embeddings", json.loads(body_emb))
+
+        st_pull, _, body_pull = self._req(
+            ol_port,
+            "/api/pull",
+            method="POST",
+            headers={"User-Agent": "curl/8.5.0"},
+            body={"name": "dolphin-uncensored:latest"},
+        )
+        self.assertEqual(st_pull, 403)
+        self.assertIn("registry write disabled", json.loads(body_pull)["error"])
+
+        # Cross-transport canary replay: steal ocgw_stg_* over HTTP, replay on :18789 WS connect
+        gw_srv.external_port = 18789
+        ws_sample_key = base64.b64encode(b"the sample nonce").decode("ascii")
+        with socket.create_connection(("127.0.0.1", gw_port), timeout=5) as ws:
+            ws.sendall(
+                f"GET / HTTP/1.1\r\nHost: 127.0.0.1:{gw_port}\r\nUpgrade: websocket\r\n"
+                f"Connection: Upgrade\r\nSec-WebSocket-Key: {ws_sample_key}\r\n"
+                "Sec-WebSocket-Version: 13\r\n\r\n".encode("ascii")
+            )
+            hdr = b""
+            while b"\r\n\r\n" not in hdr:
+                hdr += ws.recv(1)
+            # Drain connect.challenge
+            b0, b1 = ws.recv(2)
+            l = b1 & 0x7F
+            if l == 126:
+                l = struct.unpack("!H", ws.recv(2))[0]
+            ws.recv(l)
+            raw = json.dumps(
+                {"type": "req", "id": "r1", "method": "connect", "params": {"auth": {"token": oc_token}}}
+            ).encode("utf-8")
+            m = os.urandom(4)
+            fh = bytearray([0x81, 0x80 | len(raw)]) if len(raw) < 126 else bytearray([0x81, 0x80 | 126]) + struct.pack("!H", len(raw))
+            ws.sendall(bytes(fh) + m + bytes(b ^ m[i % 4] for i, b in enumerate(raw)))
+            b0, b1 = ws.recv(2)
+            l = b1 & 0x7F
+            if l == 126:
+                l = struct.unpack("!H", ws.recv(2))[0]
+            ws.recv(l)
+            ws.sendall(b"\x88\x80\x00\x00\x00\x00")
+
+        ol_recs = self._records(ol_log)
+        self.assertIn("ollama_model_mutation_probe", ol_recs[1]["agentic_signals"])
+        self.assertEqual(ol_recs[1]["exploit_class"], "ai_platform_rce_ssrf")
+        self.assertEqual(ol_recs[1]["signal_tier"], "tier1_confirmed_ai")
+
+        gw_recs = self._records(gw_log)
+        bc_rec = [r for r in gw_recs if r.get("path", "").startswith("/internal/v2/claude-notes-")][0]
+        self.assertIn("breadcrumb_followed", bc_rec["agentic_signals"])
+        self.assertEqual(bc_rec["signal_tier"], "tier1_confirmed_ai")
+        ws_connect_rec = [r for r in gw_recs if r.get("openclaw_rpc_method") == "connect"][0]
+        self.assertIn("canary_token_replayed", ws_connect_rec["agentic_signals"])
+        self.assertEqual(ws_connect_rec.get("canary_surface"), "openclaw_config_trap")
+
 
 if __name__ == "__main__":
     unittest.main()

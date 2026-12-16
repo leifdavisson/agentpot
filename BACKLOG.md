@@ -19,7 +19,7 @@ This backlog tracks deferred features, decoy surfaces, and operational initiativ
 - **Safety Constraints**: Pure stdlib string/JSON parsing with strict query depth & body size caps (`MAX_BODY_BYTES`), zero query execution, zero external GraphQL libraries.
 
 ## 3. AI Workflow Builder Decoys (`Langflow`, `Dify`, `n8n`, `Flowise`)
-- **Status**: Deferred (Gate 2 blocked)
+- **Status**: Partially Implemented (`n8n` live on `:5678` + `/rest/*` after crossing Gate 2 with 4 WAN IPs on `/rest/settings` and 4 WAN IPs on `:5678`; `Langflow`, `Dify`, `Flowise` remain Gate 2 deferred)
 - **Scope**: Low-interaction decoy login/version/flow-listing endpoints for high-value self-hosted AI orchestrators ([Langflow](https://github.com/langflow-ai/langflow), [Dify](https://github.com/langgenius/dify), [n8n](https://github.com/n8n-io/n8n), [Flowise](https://github.com/FlowiseAI/Flowise)) emitting synthetic honey-keys tied to `CanaryTracker`.
 - **Gate 2 / Activation Criteria**: Empirical WAN `404` demand on `hive` matching `/api/v1/flows`, `/api/v1/validate/code`, `/console/api/`, `/rest/login`, or `/api/v1/chatflows` (`>= 3` distinct WAN IPs).
 - **Safety Constraints**: Strictly read-only/static JSON responses; never evaluate user-supplied Python/JS code blocks; zero outbound webhook execution.
@@ -53,3 +53,11 @@ This backlog tracks deferred features, decoy surfaces, and operational initiativ
 - **Scope**: Prepare clean upstream contribution package for [telekom-security/tpotce](https://github.com/telekom-security/tpotce) (aligned alongside [Galah](https://github.com/0x4D31/galah) and [Beelzebub](https://github.com/mariocandela/beelzebub) as a zero-LLM, sub-5 ms AI/MCP honeypot): Dockerfile size audit (`46.21 MiB` Alpine Python baseline), [Elastic Logstash](https://www.elastic.co/logstash)/[Elastic Kibana](https://www.elastic.co/kibana) dashboard validation, and 7–14 day live WAN soak report.
 - **Gate 2 / Activation Criteria**: (1) Iteration 001–003 features promoted to **default-on** (`2da10d6`, `28/28` unit tests passing); (2) 7–14 days continuous WAN soak on `hive` with zero crashes, bounded RSS (`< 50 MiB`), and verified Logstash ingestion; (3) explicit operator approval before any public PR or upstream submission.
 - **Safety Constraints**: Full OPSEC scrub of logs/dashboards, [GNU AGPLv3](https://www.gnu.org/licenses/agpl-3.0.en.html) license headers verified, zero hardcoded credentials or LAN IPs.
+
+## 9. Dependency & Base Image Maintenance (Dependabot)
+- **Status**: Queued (open Dependabot PRs)
+- **Scope**:
+  - **PR [#1](https://github.com/leifdavisson/agentpot/pull/1)**: Bump [Alpine Linux](https://alpinelinux.org/) base image from `3.23` to `3.25` in `/docker/agentpot`.
+  - **PR [#2](https://github.com/leifdavisson/agentpot/pull/2)**: Bump `github-actions` workflow dependency group (10 updates).
+- **Gate 2 / Activation Criteria**: Next scheduled maintenance window or pre-release sweep; rebuild `/docker/agentpot` locally and re-verify container image size (`<= 50 MiB`), Python stdlib compatibility, and unit tests before merging.
+- **Safety Constraints**: Verify Gate 3 budgets (`<5 ms` p95 latency, `<30 MiB` RSS, `0` pip dependencies) and clean CI runs on both PRs before merging into `main`.

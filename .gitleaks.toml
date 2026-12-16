@@ -8,5 +8,5 @@ useDefault = true
 description = "Allowlist strictly bounded 8-hex synthetic AgentPot honey-tokens in unit tests, lab fixtures, and documentation examples"
 regexTarget = "secret"
 regexes = [
-  '''^(?:ops_stg_|stg_|dbg_|chroma_stg_|chroma-canary-|mcp_stg_|sk-ops-canary-|sk-proj-ops-|sk-ltm-|sk-ant-oat01-stg-|sk-codex-stg-)[0-9a-f]{8}$''',
+  '''^(?:ops_stg_|stg_|dbg_|chroma_stg_|chroma-canary-|mcp_stg_|sk-ops-canary-|sk-proj-ops-|sk-ltm-|sk-ant-oat01-stg-|sk-codex-stg-|hf_stg_|ocgw_stg_|n8n_api_)[0-9a-f]{8}$''',
 ]

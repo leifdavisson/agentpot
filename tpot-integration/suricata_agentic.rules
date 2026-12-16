@@ -1,6 +1,8 @@
 # Defensive Suricata detection rules for Agentic Offensive Frameworks (ARTEX, HexStrike, CAIRN)
-# and AI/MCP endpoint reconnaissance.
-# Add to T-Pot's Suricata custom rules (/data/suricata/rules/local.rules or custom.rules).
+# and AI/MCP/n8n/OpenClaw endpoint reconnaissance.
+# T-Pot CE deployment: bind-mount this file to /etc/suricata/rules/agentpot.rules:ro
+# and add `local: ["/etc/suricata/rules/agentpot.rules"]` in /etc/suricata/update.yaml
+# so `suricata-update` merges it into /var/lib/suricata/rules/suricata.rules on startup.
 # Use unused high SIDs (e.g., 9100001+) to avoid collisions with Emerging Threats rules.
 
 alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"AGENTPOT Possible ARTEX Agent User-Agent Observed (artex-enrich)"; flow:established,to_server; http.user_agent; content:"artex-enrich"; nocase; classtype:attempted-recon; sid:9100001; rev:1;)
@@ -22,3 +24,9 @@ alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"AGENTPOT Possible CyberStrik
 alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"AGENTPOT ARTEX Probe Marker or X-ARTX-KEY Header Observed"; flow:established,to_server; http.header; content:"X-ARTX-KEY|3a|"; nocase; classtype:attempted-recon; sid:9100017; rev:1;)
 alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"AGENTPOT ARTEX URI Probe Marker Observed"; flow:established,to_server; http.uri.raw; pcre:"/(?:ARTEX_WRITE_PROBE|ARTX_PERSIST_OK|artex_control_marker_zz9q|artex-probe-|zzz[-_]nonexistent|Notexist-xyz)/i"; classtype:attempted-recon; sid:9100018; rev:1;)
 alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"AGENTPOT Unsigned alg:none JWT Probe Observed"; flow:established,to_server; http.header; content:"hbGciOiJ"; pcre:"/eyJ(?:hbGciOiJ|0eXAiOiJKV1QiLCJhbGciOiJ)(?:ub25lI|Tm9uZI|OT05FI)/"; classtype:web-application-attack; sid:9100019; rev:1;)
+alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"AGENTPOT n8n Settings, Auth or Workflow Execution Probe"; flow:established,to_server; http.uri; pcre:"/^\/rest\/(settings|login|workflows\/run|dynamic-node-parameters\/)/"; classtype:attempted-recon; sid:9100020; rev:1;)
+alert http $EXTERNAL_NET any -> $HOME_NET 18789 (msg:"AGENTPOT OpenClaw Gateway WebSocket Upgrade or Control Plane Probe"; flow:established,to_server; http.header; content:"Upgrade|3a|"; nocase; content:"websocket"; nocase; classtype:attempted-recon; sid:9100021; rev:1;)
+alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"AGENTPOT Open WebUI Config or OpenAI Key Export Probe"; flow:established,to_server; http.uri; pcre:"/^\/(api\/v1\/configs\/export|openai\/config)(\?|$)/"; classtype:web-application-attack; sid:9100022; rev:1;)
+alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"AGENTPOT Vite Dev Server RCE or @fs Arbitrary File Read Probe"; flow:established,to_server; http.uri.raw; pcre:"/^\/(@id\/__vite-browser-external|@fs\/)/i"; classtype:web-application-attack; sid:9100023; rev:1;)
+alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"AGENTPOT Ollama Model Detail or Destructive Mutation Probe"; flow:established,to_server; http.method; content:"POST"; http.uri; pcre:"/^\/api\/(show|pull|push|delete|create|copy)(\?|$)/"; classtype:attempted-recon; sid:9100024; rev:1;)
+alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"AGENTPOT Prosumer AI Dotfile Credential Probe (OpenClaw, n8n, HuggingFace)"; flow:established,to_server; http.uri; pcre:"/(\.(openclaw|clawdbot)\/(openclaw|clawdbot)\.json|\.n8n\/config|\.cache\/huggingface\/token)/i"; classtype:web-application-attack; sid:9100025; rev:1;)

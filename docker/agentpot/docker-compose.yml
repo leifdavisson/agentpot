@@ -58,15 +58,17 @@ services:
     ports:
       - "3000:3000"
       - "4000:4000"
+      - "5678:5678"
       - "8000:8000"
       - "11434:11434"
+      - "18789:18789"
     volumes:
       - ${TPOT_DATA_PATH:-/data}/agentpot/log:/var/log/agentpot
     command:
       - "--bind"
       - "0.0.0.0"
       - "--ports"
-      - "3000,4000,8000,11434"
+      - "3000,4000,5678,8000,11434,18789"
       - "--log-file"
       - "/var/log/agentpot/agentpot.json"
       - "--state-file"
