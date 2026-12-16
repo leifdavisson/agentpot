@@ -2224,9 +2224,11 @@ class AgentPotIter003HoneyMatrixTests(unittest.TestCase):
         mod.validate_kql_expression(top_q)
 
         panels = json.loads(dash["attributes"]["panelsJSON"])
-        self.assertGreaterEqual(len(panels), 29)
+        self.assertGreaterEqual(len(panels), 32)
         tagcloud_fields: dict[str, str] = {}
+        panel_by_id: dict[str, dict] = {}
         for panel in panels:
+            panel_by_id[panel["panelIndex"]] = panel
             attrs = panel["embeddableConfig"]["attributes"]
             pq = attrs["state"]["query"]["query"]
             mod.validate_kql_expression(pq)
@@ -2243,7 +2245,7 @@ class AgentPotIter003HoneyMatrixTests(unittest.TestCase):
                 "p-ag-passwords-cloud": "password.keyword",
             },
         )
-        prompts_panel = next((p for p in panels if p["panelIndex"] == "p-ag-prompts-table"), None)
+        prompts_panel = panel_by_id.get("p-ag-prompts-table")
         self.assertIsNotNone(prompts_panel)
         assert prompts_panel is not None
         p_attrs = prompts_panel["embeddableConfig"]["attributes"]
@@ -2252,6 +2254,23 @@ class AgentPotIter003HoneyMatrixTests(unittest.TestCase):
         p_cols = p_attrs["state"]["datasourceStates"]["formBased"]["layers"][p_layer]["columns"]
         self.assertEqual(p_cols["d0"]["sourceField"], "llm_prompt_preview.keyword")
         self.assertEqual(p_cols["d1"]["sourceField"], "llm_model.keyword")
+
+        # Verify 12-way subtype bucket size >= 15 and new status-code / OpenClaw RPC / canary-surface panels
+        sub_attrs = panel_by_id["p-ag-subtype"]["embeddableConfig"]["attributes"]
+        sub_cols = sub_attrs["state"]["datasourceStates"]["formBased"]["layers"]["l-p-ag-subtype"]["columns"]
+        self.assertGreaterEqual(sub_cols["d1"]["params"]["size"], 15)
+
+        sc_attrs = panel_by_id["p-ag-status-codes"]["embeddableConfig"]["attributes"]
+        sc_cols = sc_attrs["state"]["datasourceStates"]["formBased"]["layers"]["l-p-ag-status-codes"]["columns"]
+        self.assertEqual(sc_cols["d1"]["sourceField"], "status_code")
+
+        oc_attrs = panel_by_id["p-ag-openclaw-rpc"]["embeddableConfig"]["attributes"]
+        oc_cols = oc_attrs["state"]["datasourceStates"]["formBased"]["layers"]["l-p-ag-openclaw-rpc"]["columns"]
+        self.assertEqual(oc_cols["d0"]["sourceField"], "openclaw_rpc_method.keyword")
+
+        cs_attrs = panel_by_id["p-ag-canary-surfaces"]["embeddableConfig"]["attributes"]
+        cs_cols = cs_attrs["state"]["datasourceStates"]["formBased"]["layers"]["l-p-ag-canary-surfaces"]["columns"]
+        self.assertEqual(cs_cols["d1"]["sourceField"], "canary_surface.keyword")
 
     def test_artex_and_framework_indicators_with_smartexplorer_negative_control(self) -> None:
         # Direct helper checks (including SmartExplorer substring negative control)

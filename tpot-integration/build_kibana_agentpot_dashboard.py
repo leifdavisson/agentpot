@@ -536,8 +536,9 @@ def build_agentpot_dashboard() -> dict:
             ),
             description=(
                 "Counts confirmed AI-specific and multi-step behaviors (canary replays, followed breadcrumbs/MCP hints, "
-                "header escalation, RAG dumps, catalog->inference chaining, AI/cloud secret LFI, LiteLLM/Open WebUI/Triton "
-                "exploits, and headless JS execution) while excluding commodity win.ini/etc-passwd scanner noise."
+                "header escalation, RAG dumps, catalog->inference chaining, prosumer AI/cloud secret LFI, "
+                "LiteLLM/Open WebUI/Triton/n8n/OpenClaw/Ollama exploits, and headless JS execution) while excluding "
+                "commodity win.ini/etc-passwd scanner noise."
             ),
         ),
         metric_panel(
@@ -564,7 +565,7 @@ def build_agentpot_dashboard() -> dict:
             "Signal",
             "agentic_signals.keyword",
             "Events",
-            size=15,
+            size=25,
             description=(
                 "All behavioral and exploit signals fired across agentic_signals.keyword (plural array, preserving "
                 "secondary signals such as canary_token_replayed when paired with litellm_key_probe or MCP hints)."
@@ -657,14 +658,17 @@ def build_agentpot_dashboard() -> dict:
         ),
         hbar_panel(
             "p-ag-ports",
-            "Targeted AI Service Ports (3000 / 4000 / 8000 / 11434)",
+            "Targeted AI Service Ports (3000 / 4000 / 5678 / 8000 / 11434 / 18789)",
             {"x": 0, "y": 65, "w": 24, "h": 14},
             "Destination Port",
             "dest_port",
             "Events",
             size=10,
             data_type="number",
-            description="Traffic split across emulated AI service ports: 3000 (MCP / Open WebUI), 4000 (LiteLLM Proxy), 8000 (ChromaDB / vLLM / FastMCP), and 11434 (Ollama / MCP).",
+            description=(
+                "Traffic split across emulated AI & agent service ports: 3000 (MCP / Open WebUI), 4000 (LiteLLM Proxy), "
+                "5678 (n8n Workflows), 8000 (ChromaDB / vLLM / FastMCP), 11434 (Ollama), and 18789 (OpenClaw Gateway HTTP + WS)."
+            ),
         ),
         hbar_panel(
             "p-ag-personas",
@@ -717,12 +721,12 @@ def build_agentpot_dashboard() -> dict:
         ),
         hbar_panel(
             "p-ag-exploits",
-            "AI Platform RCE, SSRF, Triton & Ghost-Tool Probes",
+            "AI Platform, n8n, OpenClaw, Triton & Ghost-Tool Probes",
             {"x": 16, "y": 93, "w": 16, "h": 14},
             "Signal",
             "agentic_signals.keyword",
             "Hits",
-            size=10,
+            size=15,
             query=(
                 "agentic_signals.keyword: ("
                 "litellm_transform_ssrf_probe or openwebui_code_exec_probe or openwebui_signup_probe or "
@@ -730,7 +734,11 @@ def build_agentpot_dashboard() -> dict:
                 "openclaw_ws_session or openclaw_exec_probe or ollama_model_mutation_probe or rsc_exploit_probe or ghost_tool_invoked or mcp_resource_read"
                 ")"
             ),
-            description="Targeted AI platform & MCP abuse probes: LiteLLM external_account SSRF, Open WebUI Python RCE & signup takeover, NVIDIA Triton model loads, RSC Flight exploits, ghost tools, and MCP resource reads.",
+            description=(
+                "Targeted AI platform & agent abuse probes: LiteLLM SSRF, Open WebUI RCE & signup, n8n login & workflow "
+                "exec, OpenClaw WS RPC & system.run/node.invoke, Ollama model mutation, Triton model loads, RSC Flight, "
+                "ghost tools, and MCP resource reads."
+            ),
         ),
         datatable_panel(
             "p-ag-mcpver",
@@ -748,13 +756,18 @@ def build_agentpot_dashboard() -> dict:
         ),
         hbar_panel(
             "p-ag-subtype",
-            "Traffic Subtype Breakdown",
+            "Traffic Subtype Breakdown (12-Way Taxonomy)",
             {"x": 0, "y": 107, "w": 16, "h": 14},
             "Traffic Subtype",
             "traffic_subtype.keyword",
             "Events",
-            size=10,
-            description="Orthogonal behavioral breakdown separating ai_inference_hijacker, ai_cred_harvester, exploit_probe, headless_browser_recon, ua_rotating_scanner, mcp_or_api_discoverer, wordlist_vuln_scanner, asm_or_internet_survey, and banner_grabber.",
+            size=15,
+            description=(
+                "12-way orthogonal behavioral breakdown separating ai_inference_hijacker, ai_cred_harvester, "
+                "exploit_probe, headless_browser_recon, ua_rotating_scanner, mcp_or_api_discoverer, "
+                "wordlist_vuln_scanner, asm_or_internet_survey, banner_grabber, tls_or_binary_probe, "
+                "http_proxy_probe, and unclassified_web_probe."
+            ),
         ),
         hbar_panel(
             "p-ag-llm-models",
@@ -774,7 +787,7 @@ def build_agentpot_dashboard() -> dict:
             "AI Signal",
             "agentic_signals.keyword",
             "Hits",
-            size=10,
+            size=15,
             query=(
                 "agentic_signals.keyword: ("
                 "ai_cred_traversal_probe or ai_stack_env_probe or cloud_secret_traversal_probe or "
@@ -783,7 +796,11 @@ def build_agentpot_dashboard() -> dict:
                 "n8n_auth_probe or n8n_workflow_exec_probe or openclaw_ws_session or openclaw_exec_probe or ollama_model_mutation_probe"
                 ")"
             ),
-            description="High-confidence AI credential & platform signals (.claude/.codex traps, AI-stack .env, Cloud IAM LFI, catalog->inference chaining, LiteLLM SSRF, Open WebUI RCE/signup) without commodity win.ini noise.",
+            description=(
+                "High-confidence AI credential & platform signals (.claude/.codex/.openclaw/.n8n/HuggingFace traps, "
+                "AI-stack .env, Cloud/NAS creds, catalog->inference chaining, LiteLLM SSRF, Open WebUI, n8n, OpenClaw, "
+                "and Ollama mutation) without commodity win.ini noise."
+            ),
         ),
         hbar_panel(
             "p-ag-signal-tier",
@@ -815,7 +832,12 @@ def build_agentpot_dashboard() -> dict:
             "Exploit Hits",
             size=8,
             query="exploit_class: *",
-            description="Decomposes exploit traffic into 6 actionable families: ai_platform_rce_ssrf, ai_auth_takeover, cloud_and_ai_secret_lfi, ai_ui_and_devserver_lfi, framework_proto_rce, and commodity_os_cms_lfi.",
+            description=(
+                "Decomposes exploit traffic into 6 actionable families: ai_platform_rce_ssrf (LiteLLM/Open WebUI/Triton/"
+                "n8n/OpenClaw/Ollama mutation), ai_auth_takeover (Open WebUI signup/signin/config-export & n8n login), "
+                "cloud_and_ai_secret_lfi, ai_ui_and_devserver_lfi (Gradio/MLflow/Vite/Next/Nuxt), "
+                "framework_proto_rce (RSC Flight & Vite /@id/__vite-browser-external RCE), and commodity_os_cms_lfi."
+            ),
         ),
         hbar_panel(
             "p-ag-mcp-actions",
@@ -866,12 +888,67 @@ def build_agentpot_dashboard() -> dict:
             missing_bucket_all=True,
             description="Ranked data table of actual incoming LLM prompts (normalized <=240-char preview) paired with target model, event count, and unique source IPs.",
         ),
+        hbar_panel(
+            "p-ag-status-codes",
+            "HTTP & WebSocket Response Codes (101 / 200 / 401 / 403 / 404 / 501)",
+            {"x": 0, "y": 164, "w": 16, "h": 15},
+            "Status Code",
+            "status_code",
+            "Events",
+            size=15,
+            data_type="number",
+            description=(
+                "Breakdown of response codes across all 6 ports: 101 (OpenClaw WebSocket upgrade), 200 (decoy hits), "
+                "202/204 (MCP notifications/teardown & OPTIONS), 400 (TLS/malformed & Open WebUI login rejection), "
+                "401 (authentic LiteLLM/Open WebUI export/n8n/OpenClaw auth rejection), 403 (canary escalation, signup "
+                "disabled, Ollama mutation blocked), 404 (unmapped probes & n8n webhooks), 405, and 501/505 (CONNECT/binary)."
+            ),
+        ),
+        datatable_panel(
+            "p-ag-openclaw-rpc",
+            "OpenClaw Gateway WebSocket RPC (:18789)",
+            {"x": 16, "y": 164, "w": 16, "h": 15},
+            [
+                ("RPC Method", "openclaw_rpc_method.keyword", 15),
+                ("Client Harness", "mcp_client_name.keyword", 4),
+                ("Role", "openclaw_role.keyword", 3),
+            ],
+            [
+                ("Turns", "count", "___records___"),
+                ("Unique IPs", "unique_count", "src_ip.keyword"),
+            ],
+            query="openclaw_rpc_method: *",
+            missing_bucket_all=True,
+            description=(
+                "Multi-turn RFC 6455 WebSocket RPC conversations on port 18789 (ws.upgrade, connect, config.get, "
+                "chat.send, agent, models.list, sessions.list, and passively rejected system.run/node.invoke/exec probes)."
+            ),
+        ),
+        hbar_panel(
+            "p-ag-canary-surfaces",
+            "Replayed Honey-Key & Canary Trap Surfaces",
+            {"x": 32, "y": 164, "w": 16, "h": 15},
+            "Canary Surface",
+            "canary_surface.keyword",
+            "Replays",
+            size=15,
+            query="canary_surface: *",
+            description=(
+                "Which decoy credential files had their issued CanaryTracker tokens stolen and replayed across HTTP, "
+                "MCP, n8n, or OpenClaw WebSocket sessions (openclaw_config_trap, n8n_config_trap, hf_token_trap, "
+                "claude_credentials_trap, codex_auth_trap, ai_stack_dotenv, cursor_mcp_json)."
+            ),
+        ),
     ]
 
     return {
         "attributes": {
             "title": ">AgentPot (AI / MCP / LLM Honeypot)",
-            "description": "Telemetry from AgentPot: MCP JSON-RPC calls, Ollama/OpenAI probes, and per-session breadcrumb follow-up detections.",
+            "description": (
+                "Telemetry from AgentPot across ports 3000, 4000, 5678, 8000, 11434, and 18789: MCP JSON-RPC, "
+                "Ollama/OpenAI/Open WebUI/LiteLLM probes, n8n workflow traps, OpenClaw WebSocket RPC sessions, "
+                "prosumer AI dotfile honey-keys, and multi-step autonomous agent detections."
+            ),
             "panelsJSON": json.dumps([p for p, _ in specs]),
             "optionsJSON": json.dumps(
                 {

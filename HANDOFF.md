@@ -27,7 +27,7 @@ Currently, T-Pot's [Honeyaml](https://github.com/mmta/honeyaml) on port `3000` r
 | Hardened Container | `docker/agentpot/Dockerfile` & `docker-compose.yml` | Implemented ([Alpine Linux](https://alpinelinux.org/) `alpine:3.25`, non-root UID `2000`, `read_only: true`, `cap_drop: ALL`, `HEALTHCHECK`, `${TPOT_DATA_PATH:-/data}`) |
 | [Elastic Logstash](https://www.elastic.co/logstash) Pipeline | `tpot-integration/logstash_agentpot.conf` | Ready to merge into `tpotce/docker/elk/logstash/dist/logstash.conf` (pins persistent `sincedb_path` and `start_position => "beginning"`) |
 | [Suricata](https://suricata.io/) Rules | `tpot-integration/suricata_agentic.rules` | Ready (`SID 9100001–9100025`) for ARTEX/Norma/[HexStrike](https://github.com/0x4m4/hexstrike-ai)/MCP/Ollama/Triton/RSC/Claude-CLI/LiteLLM/Open WebUI/[n8n](https://n8n.io/)/[OpenClaw](https://openclaw.ai/)/Vite |
-| [Elastic Kibana](https://www.elastic.co/kibana) 9.3.5 Dashboard | `tpot-integration/kibana_agentpot_dashboard.ndjson` | Generated via standalone `tpot-integration/build_kibana_agentpot_dashboard.py` (**`29` Lens panels** with full RFC 1918 / loopback WAN filtering) |
+| [Elastic Kibana](https://www.elastic.co/kibana) 9.3.5 Dashboard | `tpot-integration/kibana_agentpot_dashboard.ndjson` | Generated via standalone `tpot-integration/build_kibana_agentpot_dashboard.py` (**`32` Lens panels** with full RFC 1918 / loopback WAN filtering) |
 | Contributor & Agent Guide | `AGENTS.md` | Architecture invariants, ELK/Kibana trust contracts, and pre-commit verification suite for human contributors and AI agents |
 | Static [Honeyaml](https://github.com/mmta/honeyaml) Fallback | `tpot-integration/honeyaml_ai_routes.yml` | Ready if static-only routes on `:3000` are desired first |
 
