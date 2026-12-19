@@ -97,9 +97,9 @@ jobs:
         with:
           context: docker/agentpot
           load: true
+          pull: true
+          no-cache: true
           tags: agentpot:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
 
       - name: Hardened container smoke test & Gate 3 concurrency/RSS budget
         run: |

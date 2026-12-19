@@ -6,6 +6,13 @@ All notable changes to **AgentPot** are documented in this file. Formats follow 
 
 ---
 
+## [v0.2.1] - 2026-12-19
+
+### Security
+- **Fresh [Alpine Linux](https://alpinelinux.org/) 3.25 Package Layers in CI & GHCR Releases:** Disabled stale [GitHub Actions](https://github.com/features/actions) BuildKit layer caching (`no-cache: true`, `pull: true`) in `.github/workflows/ci.yml` and `.github/workflows/release.yml` so `apk --no-cache upgrade` always pulls current patched Alpine packages (`busybox` `1.38.0-r13`, `ssl_client` `1.38.0-r13`, `sqlite-libs` `3.54.1-r1`), eliminating cached-layer [Aqua Trivy](https://github.com/aquasecurity/trivy) `HIGH` findings in published multi-arch images.
+
+---
+
 ## [v0.2.0] - 2026-12-19
 
 ### Added
