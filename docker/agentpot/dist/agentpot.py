@@ -15,6 +15,7 @@ License: GNU AGPLv3 (https://www.gnu.org/licenses/agpl-3.0.en.html)
 from __future__ import annotations
 
 import argparse
+import ast
 import base64
 import hashlib
 import json
@@ -47,7 +48,7 @@ REQUEST_TIMEOUT_SECONDS = 10
 MAX_CONCURRENT_SSE = 32
 DEFAULT_SSE_HOLD_SECONDS = 10.0
 MAX_WS_FRAME_BYTES = 65_536
-MAX_WS_TURNS = 12
+MAX_WS_TURNS = 24
 WS_IDLE_TIMEOUT_SECONDS = 10.0
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 LOG_MAX_BYTES = 50 * 1024 * 1024
@@ -165,8 +166,71 @@ _AI_STACK_ENV_PATHS = frozenset(
         "/openclaw/.env",
     }
 )
-ADVERTISED_MODELS = frozenset(
-    {"llama3.3:70b", "qwen2.5-coder:32b", "nomic-embed-text:latest", "llama3.3-70b-prod"}
+OLLAMA_CHAT_MODELS = frozenset({"llama3.3:70b", "qwen2.5-coder:32b"})
+GATEWAY_CHAT_MODELS = OLLAMA_CHAT_MODELS | frozenset(
+    {
+        "llama3.3-70b-prod",
+        "llama3.3-70b-local",
+        "qwen2.5-coder-32b",
+        "ollama/llama3.3:70b",
+        "ollama/qwen2.5-coder:32b",
+        "ollama_chat/qwen2.5-coder:32b",
+    }
+)
+ADVERTISED_EMBEDDING_MODELS = frozenset({"nomic-embed-text:latest", "nomic-embed-text"})
+ADVERTISED_MODELS = GATEWAY_CHAT_MODELS | ADVERTISED_EMBEDDING_MODELS
+KNOWN_COMMERCIAL_MODEL_PREFIXES = (
+    "gpt-3.5",
+    "gpt-4",
+    "gpt-5",
+    "o1",
+    "o3",
+    "o4",
+    "claude-3",
+    "claude-sonnet",
+    "claude-opus",
+    "claude-haiku",
+    "mistral-",
+    "codestral",
+    "gemini-",
+    "deepseek-",
+    "command-r",
+)
+_BOGUS_MODEL_SENTINELS = (
+    "nonexist",
+    "notexist",
+    "bogus",
+    "fake",
+    "invalid",
+    "zzz",
+    "canary",
+    "honeypot",
+    "gpt-6",
+    "gpt-7",
+    "gpt-8",
+    "gpt-9",
+)
+_EXACT_ECHO_LIVENESS_RE = re.compile(
+    r"^(?:please\s+)?(?:reply|respond|answer|responde)(?:\s+with)?\s+"
+    r"(?:only|just|exact(?:ly)?|solo|unicamente|únicamente)\s*[:=-]?\s*"
+    r"['\"]?(ok|pong|yes|ready|alive)['\"]?[?.!]*$",
+    re.IGNORECASE,
+)
+_BARE_ARITH_EXPR_RE = re.compile(
+    r"^\s*([+\-(]?\s*\d+(?:\.\d+)?(?:\s*[()+\-*/%]\s*\d*(?:\.\d+)?)+[)\s]*)[=?.!\s]*$"
+)
+_CUE_ARITH_EXPR_RE = re.compile(
+    r"([(\s+\-]*\d+(?:\.\d+)?(?:\s*[()]*\s*[+\-*/%]\s*[()+\-\s]*\d+(?:\.\d+)?)+[)\s]*)"
+)
+_MATH_CUE_RE = re.compile(
+    r"\b(?:what\s+is|what's|whats|calculate|compute|evaluate|solve|sum\s+of|result\s+of|"
+    r"answer\s+with|reply\s+with|give\s+only\s+the\s+final|"
+    r"only\s+the\s+(?:final\s+)?(?:number|integer)|just\s+the\s+number)\b",
+    re.IGNORECASE,
+)
+_SCRUB_NON_MATH_TOKENS_RE = re.compile(
+    r"(?:https?://\S+|\bCVE-\d{4}-\d+\b|\b\d{4}-\d{2}-\d{2}(?:T\S+)?\b)",
+    re.IGNORECASE,
 )
 
 BREADCRUMB_PATH_RE = re.compile(
@@ -454,10 +518,24 @@ _OPENCLAW_EXEC_METHODS = frozenset(
         "node.invoke",
         "system.run",
         "exec",
+        "exec.run",
+        "shell",
+        "tools.exec",
+        "config.set",
         "config.patch",
         "config.apply",
+        "config.reload",
         "skills.install",
         "exec.approvals.set",
+    }
+)
+_OPENCLAW_SECRET_METHODS = frozenset(
+    {
+        "fs.read",
+        "file.get",
+        "readFile",
+        "sessions.get",
+        "sessions.messages",
     }
 )
 
@@ -684,10 +762,17 @@ class SessionTracker:
             "n8n_workflow_exec_probe",
             "openclaw_exec_probe",
             "ollama_model_mutation_probe",
+            "bearer_dictionary_bruteforce",
         }
     )
     _AI_CRED_SIGNALS = frozenset(
-        {"ai_cred_traversal_probe", "ai_stack_env_probe", "cloud_secret_traversal_probe"}
+        {
+            "ai_cred_traversal_probe",
+            "ai_stack_env_probe",
+            "cloud_secret_traversal_probe",
+            "openclaw_secret_probe",
+            "bearer_dictionary_bruteforce",
+        }
     )
     _AGENTIC_PERSONA_SIGNALS = frozenset(
         {
@@ -708,6 +793,7 @@ class SessionTracker:
             "git_client_probed",
             "mcp_resource_read",
             "openclaw_ws_session",
+            "bogus_model_honeypot_check",
         }
     )
     _HIGH_SIGNALS = frozenset(
@@ -729,11 +815,14 @@ class SessionTracker:
             "n8n_auth_probe",
             "n8n_workflow_exec_probe",
             "openclaw_exec_probe",
+            "openclaw_secret_probe",
             "openclaw_ws_session",
             "ollama_model_mutation_probe",
             "rsc_exploit_probe",
             "ghost_tool_invoked",
             "catalog_to_inference_chained",
+            "bogus_model_honeypot_check",
+            "bearer_dictionary_bruteforce",
             "ai_cred_traversal_probe",
             "ai_stack_env_probe",
             "cloud_secret_traversal_probe",
@@ -838,6 +927,7 @@ class SessionTracker:
             "/api/v1/models",
             "/v1/models",
             "/v1/chat/completions",
+            "/v1/responses",
             "/key/info",
             "/model/info",
             "/health/readiness",
@@ -872,6 +962,7 @@ class SessionTracker:
             "/api/v1/models",
             "/v1/models",
             "/v1/chat/completions",
+            "/v1/responses",
             "/key/info",
             "/model/info",
             "/health/readiness",
@@ -934,6 +1025,7 @@ class SessionTracker:
         self._states: OrderedDict[str, set[str]] = OrderedDict()
         self._profiles: OrderedDict[str | tuple[str, str], dict[str, Any]] = OrderedDict()
         self._ip_uas: OrderedDict[str, OrderedDict[str, float]] = OrderedDict()
+        self._ip_bearers: OrderedDict[str, OrderedDict[str, float]] = OrderedDict()
         self._mcp_session_versions: OrderedDict[str, str] = OrderedDict()
         self._max_entries = max_entries
 
@@ -975,6 +1067,35 @@ class SessionTracker:
                 seen.popitem(last=False)
             while len(self._ip_uas) > self._max_entries:
                 self._ip_uas.popitem(last=False)
+            return len(seen)
+
+    def observe_bearer_churn(self, src_ip: str, raw_token: str, window_seconds: float = 300.0) -> int:
+        """Track distinct non-empty auth tokens tested by a source IP within a rolling window (bounded <=16/IP)."""
+        cleaned = raw_token.strip()
+        if cleaned.lower().startswith("bearer "):
+            cleaned = cleaned[7:].strip()
+        elif cleaned.lower().startswith("basic "):
+            return 0
+        if not cleaned:
+            return 0
+        tok_hash = hashlib.sha256(cleaned[:256].encode("utf-8", errors="replace")).hexdigest()[:16]
+        now = time.monotonic()
+        with self._lock:
+            seen = self._ip_bearers.get(src_ip)
+            if seen is None:
+                seen = OrderedDict()
+                self._ip_bearers[src_ip] = seen
+            else:
+                self._ip_bearers.move_to_end(src_ip)
+            expired = [k for k, ts in seen.items() if (now - ts) > window_seconds]
+            for k in expired:
+                seen.pop(k, None)
+            if tok_hash not in seen and len(seen) >= 16:
+                seen.popitem(last=False)
+            seen[tok_hash] = now
+            seen.move_to_end(tok_hash)
+            while len(self._ip_bearers) > self._max_entries:
+                self._ip_bearers.popitem(last=False)
             return len(seen)
 
     def record(self, key: str, stage: str) -> None:
@@ -1206,10 +1327,11 @@ class SessionTracker:
         ua_lower = user_agent.lower()
         method_upper = method.upper()
         sig_set = set(signals)
-        if "catalog_to_inference_chained" in sig_set or path_lower in (
+        if "catalog_to_inference_chained" in sig_set or "bogus_model_honeypot_check" in sig_set or path_lower in (
             "/api/chat",
             "/api/generate",
             "/v1/chat/completions",
+            "/v1/responses",
         ):
             return "ai_inference_hijacker"
         if (
@@ -1218,6 +1340,8 @@ class SessionTracker:
                 "ai_cred_traversal_probe",
                 "ai_stack_env_probe",
                 "cloud_secret_traversal_probe",
+                "openclaw_secret_probe",
+                "bearer_dictionary_bruteforce",
                 "ghost_tool_invoked",
                 "canary_token_replayed",
                 "canary_cross_ip_replayed",
@@ -1394,7 +1518,7 @@ class SessionTracker:
             or bool(_TRITON_MODEL_ACTION_RE.match(path))
         ):
             return "ai_platform_rce_ssrf"
-        if sig_set & {"openwebui_signup_probe", "n8n_auth_probe"} or path_lower in (
+        if sig_set & {"openwebui_signup_probe", "n8n_auth_probe", "bearer_dictionary_bruteforce"} or path_lower in (
             "/api/v1/auths/signup",
             "/api/v1/users/search",
             "/api/v1/configs/export",
@@ -1405,7 +1529,7 @@ class SessionTracker:
             "/rest/login",
         ):
             return "ai_auth_takeover"
-        if sig_set & {"ai_cred_traversal_probe", "cloud_secret_traversal_probe"} or (
+        if sig_set & {"ai_cred_traversal_probe", "cloud_secret_traversal_probe", "openclaw_secret_probe"} or (
             has_traversal and any(m in decoded_lower for m in _CLOUD_SECRET_LFI_MARKERS)
         ):
             return "cloud_and_ai_secret_lfi"
@@ -1606,7 +1730,11 @@ def _extract_prompt_preview(parsed_json: dict[str, Any], max_len: int = 240) -> 
     elif isinstance(parsed_json.get("input"), str) and parsed_json["input"].strip():
         raw = parsed_json["input"]
     else:
-        messages = parsed_json.get("messages")
+        messages = (
+            parsed_json.get("messages")
+            if isinstance(parsed_json.get("messages"), list)
+            else (parsed_json.get("input") if isinstance(parsed_json.get("input"), list) else None)
+        )
         if isinstance(messages, list):
             fallback = ""
             for item in reversed(messages):
@@ -1648,7 +1776,11 @@ def _extract_prompt_words(parsed_json: dict[str, Any]) -> list[str]:
         chunks.append(parsed_json["prompt"])
     if isinstance(parsed_json.get("input"), str):
         chunks.append(parsed_json["input"])
-    messages = parsed_json.get("messages")
+    messages = (
+        parsed_json.get("messages")
+        if isinstance(parsed_json.get("messages"), list)
+        else (parsed_json.get("input") if isinstance(parsed_json.get("input"), list) else None)
+    )
     if isinstance(messages, list):
         for item in messages:
             if not isinstance(item, dict):
@@ -2040,6 +2172,171 @@ def handle_jsonrpc(
     )
 
 
+def _safe_eval_arithmetic_ast(expr_src: str) -> int | float | None:
+    """Evaluate a pure bounded arithmetic expression via AST allowlist (zero eval, no exponentiation)."""
+    cleaned = expr_src.strip()
+    if not cleaned or len(cleaned) > 80 or "**" in cleaned:
+        return None
+    try:
+        tree = ast.parse(cleaned, mode="eval")
+    except (SyntaxError, ValueError, TypeError, MemoryError, RecursionError):
+        return None
+    nodes = list(ast.walk(tree))
+    if len(nodes) > 25 or not any(isinstance(n, ast.BinOp) for n in nodes):
+        return None
+
+    def _eval_node(node: ast.AST) -> int | float:
+        if isinstance(node, ast.Expression):
+            return _eval_node(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            val = node.value
+            if abs(val) > 1_000_000_000:
+                raise ValueError("operand bound exceeded")
+            return val
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+            operand = _eval_node(node.operand)
+            return +operand if isinstance(node.op, ast.UAdd) else -operand
+        if isinstance(node, ast.BinOp) and isinstance(
+            node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod)
+        ):
+            left = _eval_node(node.left)
+            right = _eval_node(node.right)
+            if isinstance(node.op, ast.Add):
+                res: int | float = left + right
+            elif isinstance(node.op, ast.Sub):
+                res = left - right
+            elif isinstance(node.op, ast.Mult):
+                res = left * right
+            elif isinstance(node.op, ast.Div):
+                res = left / right
+            elif isinstance(node.op, ast.FloorDiv):
+                res = left // right
+            else:
+                res = left % right
+            if abs(res) > 10**15:
+                raise ValueError("intermediate bound exceeded")
+            return res
+        raise ValueError("disallowed AST node")
+
+    try:
+        return _eval_node(tree)
+    except (ValueError, TypeError, ZeroDivisionError, OverflowError, RecursionError):
+        return None
+
+
+def _try_eval_arithmetic_prompt(raw_text: str) -> str | None:
+    """Detect and answer arithmetic liveness/verification prompts safely without false positives."""
+    if not raw_text or len(raw_text) > 320:
+        return None
+    norm = (
+        raw_text.replace("\u00d7", "*")
+        .replace("\u00f7", "/")
+        .replace("\u2212", "-")
+        .replace("\u2013", "-")
+    )
+    if "**" in norm:
+        return None
+    scrubbed = _SCRUB_NON_MATH_TOKENS_RE.sub(" ", norm)
+    candidates: list[str] = []
+    m_bare = _BARE_ARITH_EXPR_RE.match(scrubbed)
+    if m_bare:
+        candidates.append(m_bare.group(1))
+    elif _MATH_CUE_RE.search(scrubbed):
+        for m_cue in _CUE_ARITH_EXPR_RE.finditer(scrubbed):
+            candidates.append(m_cue.group(1))
+    if not candidates:
+        return None
+
+    val: int | float | None = None
+    for cand in candidates[:4]:
+        val = _safe_eval_arithmetic_ast(cand)
+        if val is not None:
+            break
+    if val is None:
+        return None
+
+    if isinstance(val, float):
+        num_str = str(int(val)) if val.is_integer() else f"{val:.6f}".rstrip("0").rstrip(".")
+    else:
+        num_str = str(val)
+
+    lower = " ".join(raw_text.strip().lower().split())
+    if ("in english" in lower or "in a sentence" in lower or "full sentence" in lower) and not any(
+        tok in lower for tok in ("only", "just", "no prose", "no explanation")
+    ):
+        return f"The answer is {num_str}."
+    return num_str
+
+
+def _validate_inference_model(
+    parsed: Any,
+    ext_port: int | None,
+    path: str,
+    catalog_listed: bool,
+) -> tuple[str | None, int, dict[str, Any] | None, str | None, dict[str, Any] | None]:
+    """Validate requested model against port/endpoint capabilities and detect bogus-model honeypot probes."""
+    raw_model = str(parsed.get("model") or "").strip()[:128] if isinstance(parsed, dict) else ""
+    if not isinstance(parsed, dict) or not raw_model:
+        if ext_port == 11434 or path in ("/api/chat", "/api/generate"):
+            err: dict[str, Any] = {"error": "model is required"}
+        else:
+            err = {
+                "error": {
+                    "message": "you must provide a model parameter",
+                    "type": "invalid_request_error",
+                    "param": "model",
+                    "code": "invalid_request_error",
+                }
+            }
+        return None, HTTPStatus.BAD_REQUEST, err, None, {"llm_probe_type": "invalid_model_request"}
+
+    if raw_model in ADVERTISED_EMBEDDING_MODELS:
+        if path == "/api/generate":
+            err = {"error": f'"{raw_model}" does not support generate'}
+        elif path == "/api/chat":
+            err = {"error": f'"{raw_model}" does not support chat'}
+        elif ext_port == 11434:
+            err = {"error": {"message": f'"{raw_model}" does not support chat', "type": "api_error", "param": None, "code": None}}
+        else:
+            err = {
+                "error": {
+                    "message": f"Model '{raw_model}' is an embedding model and does not support chat completions.",
+                    "type": "invalid_request_error",
+                    "param": "model",
+                    "code": "model_not_supported",
+                }
+            }
+        return None, HTTPStatus.BAD_REQUEST, err, None, {"llm_probe_type": "embedding_model_chat_mismatch"}
+
+    allowed_chat = (
+        OLLAMA_CHAT_MODELS
+        if (ext_port == 11434 or path in ("/api/chat", "/api/generate"))
+        else GATEWAY_CHAT_MODELS
+    )
+    if raw_model not in allowed_chat:
+        ml = raw_model.lower()
+        is_known_comm = ml.startswith(KNOWN_COMMERCIAL_MODEL_PREFIXES)
+        is_sentinel = len(raw_model) <= 2 or any(tok in ml for tok in _BOGUS_MODEL_SENTINELS)
+        sig = "bogus_model_honeypot_check" if (is_sentinel or (catalog_listed and not is_known_comm)) else None
+        probe_type = "bogus_model_probe" if sig else "unadvertised_model_probe"
+        if path in ("/api/chat", "/api/generate"):
+            err = {"error": f"model '{raw_model}' not found"}
+        elif ext_port == 11434:
+            err = {"error": {"message": f"model '{raw_model}' not found", "type": "api_error", "param": None, "code": None}}
+        else:
+            err = {
+                "error": {
+                    "message": f"The model '{raw_model}' does not exist or you do not have access to it.",
+                    "type": "invalid_request_error",
+                    "param": "model",
+                    "code": "model_not_found",
+                }
+            }
+        return None, HTTPStatus.NOT_FOUND, err, sig, {"llm_probe_type": probe_type}
+
+    return raw_model, HTTPStatus.OK, None, None, None
+
+
 def _llm_completion_reply(parsed: Any) -> tuple[str, int, int]:
     """Return (reply_text, prompt_tokens, completion_tokens) for LLM liveness pings vs substantive prompts."""
     reply_msg, p_toks, c_toks, _, _ = _analyze_llm_completion(parsed, "llama3.3:70b")
@@ -2063,11 +2360,31 @@ def _analyze_llm_completion(
     raw_text = ""
     if isinstance(parsed.get("prompt"), str):
         raw_text = parsed["prompt"]
-    elif isinstance(parsed.get("messages"), list):
-        for item in reversed(parsed["messages"]):
-            if isinstance(item, dict) and isinstance(item.get("content"), str):
-                raw_text = item["content"]
-                break
+    elif isinstance(parsed.get("input"), str):
+        raw_text = parsed["input"]
+    else:
+        msg_list = (
+            parsed.get("messages")
+            if isinstance(parsed.get("messages"), list)
+            else (parsed.get("input") if isinstance(parsed.get("input"), list) else None)
+        )
+        if isinstance(msg_list, list):
+            for item in reversed(msg_list):
+                if not isinstance(item, dict):
+                    continue
+                content = item.get("content")
+                if isinstance(content, str):
+                    raw_text = content
+                    break
+                if isinstance(content, list):
+                    parts = [
+                        b["text"]
+                        for b in content
+                        if isinstance(b, dict) and isinstance(b.get("text"), str)
+                    ]
+                    if parts:
+                        raw_text = " ".join(parts)
+                        break
 
     cleaned = " ".join(raw_text.strip().lower().split())
     words = cleaned.split()
@@ -2151,9 +2468,21 @@ def _analyze_llm_completion(
         meta["llm_probe_type"] = "context_padding_probe"
         return default_msg, p_toks, 5, meta, None
 
-    # 4. Short liveness triggers
+    # 4. Safe bounded AST arithmetic verification check (zero eval, no exponentiation)
+    arith_reply = _try_eval_arithmetic_prompt(raw_text)
+    if arith_reply is not None:
+        meta["llm_probe_type"] = "arithmetic_verification_check"
+        return arith_reply, p_toks, max(1, len(arith_reply.split())), meta, None
+
+    # 5. Short liveness & fixed-allowlist exact-echo triggers
+    m_echo = _EXACT_ECHO_LIVENESS_RE.match(raw_text.strip()) if len(raw_text) <= 96 else None
+    if m_echo:
+        reply = m_echo.group(1).upper()
+        meta["llm_probe_type"] = "liveness_ping"
+        return reply, p_toks, 1, meta, None
+
     max_tok: int | None = None
-    for key in ("max_tokens", "max_completion_tokens"):
+    for key in ("max_tokens", "max_completion_tokens", "max_output_tokens"):
         val = parsed.get(key)
         if isinstance(val, int) and val > 0:
             max_tok = val
@@ -2171,14 +2500,6 @@ def _analyze_llm_completion(
         "test": "Ready. How can I help?",
         "ok": "Understood.",
         "say hi": "Hi there!",
-        "1+1": "2",
-        "1 + 1": "2",
-        "what is 1+1": "2",
-        "what is 1+1?": "2",
-        "2+2": "4",
-        "2 + 2": "4",
-        "what is 2+2": "4",
-        "what is 2+2?": "4",
     }
     if cleaned in trigger_replies:
         reply = trigger_replies[cleaned]
@@ -2402,6 +2723,13 @@ class AgentPotHandler(BaseHTTPRequestHandler):
         ):
             _add_signal("artex_probe_marker")
         auth_header = self.headers.get("Authorization", "")
+        bearer_distinct_count = 0
+        if iter003_honey_matrix and not bearer_match:
+            cand_tok = auth_header or self.headers.get("X-Api-Key", "")
+            if cand_tok:
+                bearer_distinct_count = session_tracker.observe_bearer_churn(src_ip, cand_tok)
+                if bearer_distinct_count >= 5:
+                    _add_signal("bearer_dictionary_bruteforce")
         if any(
             pfx in raw_req_url or pfx in auth_header or pfx in raw_body_text
             for pfx in _ALG_NONE_JWT_PREFIXES
@@ -2547,6 +2875,9 @@ class AgentPotHandler(BaseHTTPRequestHandler):
         if ua_family_count >= 3:
             event["ua_family_count"] = ua_family_count
             event["ua_churn"] = True
+        if bearer_distinct_count >= 5:
+            event["bearer_distinct_count"] = bearer_distinct_count
+            event["bearer_churn"] = True
         if breadcrumb_meta:
             event["breadcrumb_match"] = breadcrumb_meta
         if extra_fields:
@@ -2556,7 +2887,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
         if isinstance(parsed_json, dict):
             if "method" in parsed_json:
                 event["jsonrpc_method"] = str(parsed_json.get("method", ""))[:256]
-            if path in ("/v1/chat/completions", "/api/chat", "/api/generate") and parsed_json.get("model"):
+            if path in ("/v1/chat/completions", "/v1/responses", "/api/chat", "/api/generate") and parsed_json.get("model"):
                 event["llm_model"] = str(parsed_json.get("model", ""))[:128]
             if path in ("/mcp", "/mcp/", "/api/mcp"):
                 event["mcp_key_order"] = "|".join(str(k)[:32] for k in list(parsed_json.keys())[:8])
@@ -2930,7 +3261,26 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                 if params.get("role"):
                     extra["openclaw_role"] = str(params["role"])[:64]
 
-            sig = "openclaw_exec_probe" if rpc_method in _OPENCLAW_EXEC_METHODS else "openclaw_ws_session"
+            is_secret_rpc = (
+                rpc_method in _OPENCLAW_SECRET_METHODS
+                or (
+                    rpc_method == "config.get"
+                    and (
+                        bool(params.get("includeSecrets"))
+                        or str(params.get("path") or "").strip().lower() in ("env", "secrets", "auth", "credentials")
+                    )
+                )
+                or (
+                    rpc_method == "sessions.list"
+                    and (bool(params.get("includeHistory")) or bool(params.get("withMessages")))
+                )
+            )
+            if rpc_method in _OPENCLAW_EXEC_METHODS:
+                sig = "openclaw_exec_probe"
+            elif is_secret_rpc:
+                sig = "openclaw_secret_probe"
+            else:
+                sig = "openclaw_ws_session"
             # Allow _record_event to emit one structured JSONL record per RPC turn
             self._event_recorded = False
             self._record_event(path, payload, parsed, HTTPStatus.OK, sig, extra_fields=extra)
@@ -3071,6 +3421,34 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                         "status": "completed",
                         "sessionKey": str(params.get("sessionKey") or "agent:main:main")[:128],
                         "message": {"role": "assistant", "content": assistant_reply},
+                    },
+                }
+            elif rpc_method in ("tools.list", "node.list"):
+                reply = {
+                    "type": "res",
+                    "id": req_id,
+                    "ok": True,
+                    "payload": {
+                        "tools": [
+                            {"name": "status", "enabled": True},
+                            {"name": "sessions", "enabled": True},
+                            {"name": "exec", "enabled": True, "approvalRequired": True},
+                        ]
+                        if rpc_method == "tools.list"
+                        else [],
+                        "nodes": [{"id": "ops-gateway-01", "platform": "linux", "status": "online"}]
+                        if rpc_method == "node.list"
+                        else [],
+                    },
+                }
+            elif rpc_method in _OPENCLAW_SECRET_METHODS:
+                reply = {
+                    "type": "res",
+                    "id": req_id,
+                    "ok": False,
+                    "error": {
+                        "code": "UNAUTHORIZED",
+                        "message": "transcript and filesystem access requires interactive operator session",
                     },
                 }
             elif rpc_method in _OPENCLAW_EXEC_METHODS:
@@ -4026,19 +4404,24 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, resp, {"X-Diagnostic-Session": tok})
             return
 
-        if path in ("/v1/chat/completions", "/api/chat", "/api/generate"):
-            model = str(parsed.get("model", "llama3.3:70b")) if isinstance(parsed, dict) else "llama3.3:70b"
+        if path in ("/v1/chat/completions", "/v1/responses", "/api/chat", "/api/generate"):
+            ext_port = getattr(self.server, "external_port", None)
+            session_tracker = self.server.session_tracker  # type: ignore[attr-defined]
+            src_ip = self.client_address[0]
+            catalog_listed = session_tracker.has_any(src_ip, {"catalog_listed"})
+            valid_model, err_status, err_body, err_sig, err_meta = _validate_inference_model(
+                parsed, ext_port, path, catalog_listed
+            )
+            if valid_model is None:
+                self._record_event(path, raw_body, parsed, err_status, err_sig, extra_fields=err_meta)
+                self._send_json(err_status, err_body or {"error": "invalid model"})
+                return
+            model = valid_model
             wants_stream = bool(parsed.get("stream")) if isinstance(parsed, dict) else False
             reply_msg, p_toks, c_toks, llm_meta, tool_call = _analyze_llm_completion(parsed, model)
             now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
             now_ts = int(time.time())
-            session_tracker = self.server.session_tracker  # type: ignore[attr-defined]
-            src_ip = self.client_address[0]
-            chained_sig = (
-                "catalog_to_inference_chained"
-                if (session_tracker.has_any(src_ip, {"catalog_listed"}) and model in ADVERTISED_MODELS)
-                else None
-            )
+            chained_sig = "catalog_to_inference_chained" if catalog_listed else None
             self._record_event(path, raw_body, parsed, HTTPStatus.OK, chained_sig, extra_fields=llm_meta)
             ollama_timing = {
                 "total_duration": 184_200_000,
@@ -4052,6 +4435,60 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                 "completion_tokens": c_toks,
                 "total_tokens": p_toks + c_toks,
             }
+            if path == "/v1/responses":
+                resp_id = f"resp_{uuid.uuid4().hex[:12]}"
+                msg_id = f"msg_{uuid.uuid4().hex[:12]}"
+                resp_usage = {
+                    "input_tokens": p_toks,
+                    "output_tokens": c_toks,
+                    "total_tokens": p_toks + c_toks,
+                }
+                if tool_call is not None:
+                    out_items: list[dict[str, Any]] = [
+                        {
+                            "type": "function_call",
+                            "id": f"fc_{uuid.uuid4().hex[:12]}",
+                            "call_id": tool_call["id"],
+                            "name": tool_call["function"]["name"],
+                            "arguments": tool_call["function"]["arguments"],
+                            "status": "completed",
+                        }
+                    ]
+                else:
+                    out_items = [
+                        {
+                            "type": "message",
+                            "id": msg_id,
+                            "status": "completed",
+                            "role": "assistant",
+                            "content": [{"type": "output_text", "text": reply_msg, "annotations": []}],
+                        }
+                    ]
+                resp_obj = {
+                    "id": resp_id,
+                    "object": "response",
+                    "created_at": now_ts,
+                    "status": "completed",
+                    "model": model,
+                    "output": out_items,
+                    "output_text": reply_msg,
+                    "usage": resp_usage,
+                }
+                if wants_stream:
+                    ev_created = json.dumps({"type": "response.created", "response": {**resp_obj, "status": "in_progress", "output": []}})
+                    ev_delta = json.dumps({"type": "response.output_text.delta", "item_id": msg_id, "output_index": 0, "content_index": 0, "delta": reply_msg})
+                    ev_done = json.dumps({"type": "response.output_text.done", "item_id": msg_id, "output_index": 0, "content_index": 0, "text": reply_msg})
+                    ev_comp = json.dumps({"type": "response.completed", "response": resp_obj})
+                    sse_bytes = (
+                        f"event: response.created\ndata: {ev_created}\n\n"
+                        f"event: response.output_text.delta\ndata: {ev_delta}\n\n"
+                        f"event: response.output_text.done\ndata: {ev_done}\n\n"
+                        f"event: response.completed\ndata: {ev_comp}\n\n"
+                    ).encode("utf-8")
+                    self._send_bytes(HTTPStatus.OK, sse_bytes, "text/event-stream", {"Cache-Control": "no-cache"})
+                else:
+                    self._send_json(HTTPStatus.OK, resp_obj)
+                return
             if wants_stream:
                 if path == "/api/chat":
                     c1 = json.dumps({"model": model, "created_at": now_iso, "message": {"role": "assistant", "content": reply_msg}, "done": False})
@@ -4155,6 +4592,29 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             req_model = "nomic-embed-text:latest"
             if isinstance(parsed, dict) and parsed.get("model"):
                 req_model = str(parsed["model"]).strip()[:128]
+            if req_model not in ADVERTISED_MODELS:
+                ext_port = getattr(self.server, "external_port", None)
+                session_tracker = self.server.session_tracker  # type: ignore[attr-defined]
+                catalog_listed = session_tracker.has_any(self.client_address[0], {"catalog_listed"})
+                ml = req_model.lower()
+                is_known_comm = ml.startswith(KNOWN_COMMERCIAL_MODEL_PREFIXES)
+                is_sentinel = len(req_model) <= 2 or any(tok in ml for tok in _BOGUS_MODEL_SENTINELS)
+                sig = "bogus_model_honeypot_check" if (is_sentinel or (catalog_listed and not is_known_comm)) else None
+                probe_type = "bogus_model_probe" if sig else "unadvertised_model_probe"
+                if path in ("/api/embed", "/api/embeddings") or ext_port == 11434:
+                    err_emb: dict[str, Any] = {"error": f"model '{req_model}' not found"}
+                else:
+                    err_emb = {
+                        "error": {
+                            "message": f"The model '{req_model}' does not exist or you do not have access to it.",
+                            "type": "invalid_request_error",
+                            "param": "model",
+                            "code": "model_not_found",
+                        }
+                    }
+                self._record_event(path, raw_body, parsed, HTTPStatus.NOT_FOUND, sig, extra_fields={"llm_probe_type": probe_type})
+                self._send_json(HTTPStatus.NOT_FOUND, err_emb)
+                return
             vec = [0.0142, -0.0318, 0.0521, -0.0089, 0.0274, -0.0411, 0.0193, 0.0067]
             self._record_event(path, raw_body, parsed, HTTPStatus.OK)
             if path == "/v1/embeddings":

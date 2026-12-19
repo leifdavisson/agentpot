@@ -1,0 +1,38 @@
+# Changelog
+
+> **License:** [GNU AGPLv3](https://www.gnu.org/licenses/agpl-3.0.en.html) · **Target Platform:** [Telekom Security T-Pot (`telekom-security/tpotce`)](https://github.com/telekom-security/tpotce)
+
+All notable changes to **AgentPot** are documented in this file. Formats follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+---
+
+## [v0.2.0] - 2026-12-19
+
+### Added
+- **Anti-Evasion Model Existence & Capability Enforcement:** Validate requested model identifiers across `/v1/chat/completions`, `/v1/responses`, `/api/chat`, `/api/generate`, `/v1/embeddings`, `/api/embeddings`, and `/api/embed` with port-accurate [Ollama](https://ollama.com/) (`404`/`400`) and [OpenAI](https://platform.openai.com/docs/api-reference) / [LiteLLM](https://github.com/BerriAI/litellm) (`model_not_found` / `model_not_supported`) error schemas, rejecting chat requests against embedding-only models and flagging negative-control bogus-model fingerprinting probes (`bogus_model_honeypot_check`).
+- **Bounded Zero-`eval` AST Arithmetic & Liveness Handler:** Added a pure-[Python](https://www.python.org/) `ast` arithmetic evaluator (`0` `eval`/`exec` calls, no exponentiation, strict operand/node bounds, CVE/date/URL scrubbing) and fixed-allowlist liveness token replies to answer automated LLMjacker arithmetic and availability verifiers without reflection risk.
+- **[OpenAI Responses API](https://platform.openai.com/docs/api-reference/responses) (`POST /v1/responses`) Decoy:** Added JSON (`object: "response"`) and streaming SSE (`response.created`, `response.output_text.delta`, `response.output_text.done`, `response.completed`) support with `input` string/message-list extraction and companion [Suricata](https://suricata.io/) rule `SID 9100026`.
+- **Bearer Dictionary Brute-Force Detection:** Added bounded rolling-window `Authorization: Bearer` / `X-Api-Key` churn tracking (`bearer_dictionary_bruteforce`, `bearer_churn`, `bearer_distinct_count`) classifying high-churn API key sweeps under `ai_auth_takeover`.
+- **[n8n](https://n8n.io/), [OpenClaw](https://openclaw.ai/) Gateway & Prosumer AI Studio Surfaces:** Added port `5678` ([n8n](https://n8n.io/) settings, auth, workflow & webhook decoys), port `18789` ([OpenClaw](https://openclaw.ai/) Gateway Control UI + bounded RFC 6455 WebSocket RPC conversation covering `openclaw_ws_session`, `openclaw_exec_probe`, and `openclaw_secret_probe`), and prosumer dotfile/config honey-token traps (`/.claude`, `/.codex`, `/.openclaw`, `/.n8n`, `/.cache/huggingface/token`, `/CLAUDE.md`, `/AGENTS.md`, `/docker-compose.yml`).
+- **4-State Verdict, 6-Way `exploit_class` & Descriptive [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) Telemetry:** Added normalized `signal_tier`, 4-state `intent_verdict`, `traffic_subtype` decomposition, 6-way `exploit_class`, passive MCP protocol revision & `DELETE /mcp` teardown labels, unsigned `alg:none` JWT detection, offensive framework indicators, credential/prompt word-cloud extraction, and restart-safe `--state-file` canary persistence.
+- **26-Panel [Elastic Kibana](https://www.elastic.co/kibana) 9.3.5 Dashboard & Contributor Guide:** Condensed and hardened `tpot-integration/kibana_agentpot_dashboard.ndjson` (`26` Lens panels, full RFC 1918 / loopback / IPv6 link-local KQL filtering, KQL grammar validation in CI) and added [AGENTS.md](./AGENTS.md).
+
+### Changed
+- **Hardened Container & CI Supply Chain:** Upgraded base image to [Alpine Linux](https://alpinelinux.org/) `3.25`, pinned [GitHub Actions](https://github.com/features/actions) dependencies by commit SHA, added [GitHub CodeQL](https://github.com/github/codeql-action), [Gitleaks](https://github.com/gitleaks/gitleaks), [Aqua Trivy](https://github.com/aquasecurity/trivy), [Suricata](https://suricata.io/) `-T`, and Gate 3 concurrency/RSS (`< 35 MiB`, `400`-request burst) CI gates, and expanded the isolated unit test suite to **`63` tests**.
+- **[Elastic Logstash](https://www.elastic.co/logstash) Rotation Safety:** Pinned persistent `sincedb_path` and `start_position => "beginning"` in `tpot-integration/logstash_agentpot.conf`.
+
+---
+
+## [v0.1.1] - 2026-12-07
+
+### Fixed & Improved
+- Enforced prefix-strict honey-token matching across `CanaryTracker` so distinct credential surfaces never cross-collide.
+- Consolidated CI verification into `.github/actions/verify-suite` with automated OPSEC, [GNU AGPLv3](https://www.gnu.org/licenses/agpl-3.0.en.html) license, and offline Markdown link gates.
+- Standardized canonical project backlinks across documentation.
+
+---
+
+## [v0.1.0] - 2026-12-06
+
+### Added
+- Initial public release of **AgentPot**: zero-dependency passive [Model Context Protocol (MCP)](https://modelcontextprotocol.io/), [Ollama](https://ollama.com/), [OpenAI](https://platform.openai.com/docs/api-reference), [LiteLLM](https://github.com/BerriAI/litellm), [Open WebUI](https://openwebui.com/), [ChromaDB](https://github.com/chroma-core/chroma), and [Qdrant](https://qdrant.tech/) honeypot for [Telekom Security T-Pot](https://github.com/telekom-security/tpotce) with companion [Elastic Logstash](https://www.elastic.co/logstash), [Elastic Kibana](https://www.elastic.co/kibana), [Suricata](https://suricata.io/), and [Honeyaml](https://github.com/mmta/honeyaml) integrations.

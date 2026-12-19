@@ -24,7 +24,7 @@ Its purpose is straightforward: **give defenders visibility into who is scanning
 - **Signal Over Noise:** Classifies incoming activity into a normalized `signal_tier` (`tier1_confirmed_ai`, `tier2_ai_targeted`, `tier3_generic_noise`), a 4-state `intent_verdict` (`malicious_agent`, `suspicious_ai_recon`, `benign_crawler`, `other_automated`), refined `attacker_persona` roles, and 6 `exploit_class` threat families—separating search/ASM indexers and commodity `win.ini` noise from AI platform RCE/SSRF, credential harvesting, LLM inference abuse, and multi-step agent activity.
 - **Stateful Attribution:** Tracks per-session synthetic breadcrumbs, credential replays (including cross-IP reuse), and multi-turn MCP interactions—with optional restart-safe state persistence (`--state-file`) and NAT-aware session isolation so shared gateways do not cross-contaminate scores.
 - **Minimal Defender Footprint:** Unlike LLM-backed honeypots such as [Beelzebub](https://github.com/mariocandela/beelzebub) and [Galah](https://github.com/0x4D31/galah), AgentPot uses pure Python stdlib (`< 30 MiB` RSS, `< 5 ms` p95 latency, `0` defender-side LLM API costs).
-- **Ready for ELK & Suricata:** Ships with [Elastic Logstash](https://www.elastic.co/logstash) ingestion config, a `26`-panel [Elastic Kibana](https://www.elastic.co/kibana) dashboard (with built-in RFC 1918 / loopback WAN filtering), and companion [Suricata](https://suricata.io/) rules (`SID 9100001–9100025`).
+- **Ready for ELK & Suricata:** Ships with [Elastic Logstash](https://www.elastic.co/logstash) ingestion config, a `26`-panel [Elastic Kibana](https://www.elastic.co/kibana) dashboard (with built-in RFC 1918 / loopback WAN filtering), and companion [Suricata](https://suricata.io/) rules (`SID 9100001–9100026`).
 
 ---
 
@@ -47,7 +47,7 @@ curl -s -X POST http://127.0.0.1:3000/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":"smoke-test","version":"0.1.0"}}}'
 ```
 
-Run the `59`-test automated unit suite:
+Run the `63`-test automated unit suite:
 
 ```bash
 python3 -m unittest discover -s docker/agentpot/dist -v
@@ -93,16 +93,16 @@ Structured telemetry is written as newline-delimited JSON (`JSONL`, rotated at `
 
 Every request emits a single ECS-friendly JSONL record (`type: "AgentPot"`, with `.keyword`-safe `<= 256`-character bounds on aggregated fields):
 
-- **Network & HTTP context:** `timestamp`, `src_ip`, `src_port`, `dest_port`, `method`, `path`, `query_string` *(when present)*, `status_code`, `user_agent`, `headers` *(renamed to `http_headers` in Logstash)*, `extra_header_names`, `header_order_sig`, `inter_request_ms`, `ua_family_count`, `ua_churn`.
+- **Network & HTTP context:** `timestamp`, `src_ip`, `src_port`, `dest_port`, `method`, `path`, `query_string` *(when present)*, `status_code`, `user_agent`, `headers` *(renamed to `http_headers` in Logstash)*, `extra_header_names`, `header_order_sig`, `inter_request_ms`, `ua_family_count`, `ua_churn`, `bearer_distinct_count`, `bearer_churn`.
 - **Triage & Verdict Fields:**
   - `signal_tier`: `tier1_confirmed_ai` (confirmed agentic traps, canary replays, AI/cloud secret LFI, AI platform RCE/SSRF/signup, inference chaining, headless JS execution), `tier2_ai_targeted` (MCP/LLM/RAG probes & AI-UI/dev-server LFI), or `tier3_generic_noise` (commodity background scans).
   - `intent_verdict`: `malicious_agent`, `suspicious_ai_recon` (focused non-wordlist MCP/LLM/RAG/JS reconnaissance), `benign_crawler` (known research/ASM indexers & `robots.txt`-compliant bots), or `other_automated`.
   - `attacker_persona`: `autonomous_ai_agent`, `ai_platform_exploiter`, `ai_cred_harvester`, `llm_inference_hijacker`, `mcp_tool_seeker`, `rag_vector_dumper`, `headless_js_crawler`, `web_exploit_scanner`, `benign_indexer`, or `generic_scanner`.
   - `traffic_subtype`: `ai_inference_hijacker`, `ai_cred_harvester`, `exploit_probe`, `headless_browser_recon`, `ua_rotating_scanner`, `mcp_or_api_discoverer`, `wordlist_vuln_scanner`, `asm_or_internet_survey`, `banner_grabber`, `tls_or_binary_probe`, `http_proxy_probe`, or `unclassified_web_probe`.
-  - `exploit_class` *(when an exploit/LFI probe is detected)*: `ai_platform_rce_ssrf` ([LiteLLM](https://github.com/BerriAI/litellm) SSRF, [Open WebUI](https://openwebui.com/) RCE, [NVIDIA Triton](https://github.com/triton-inference-server/server) model load, [n8n](https://n8n.io/) workflow exec, [OpenClaw](https://openclaw.ai/) `system.run`/`node.invoke`, [Ollama](https://ollama.com/) model mutation), `ai_auth_takeover` (Open WebUI signup/signin/config-export, n8n login), `cloud_and_ai_secret_lfi` (`/.claude`, `/.codex`, `/.openclaw`, `/.n8n`, `/.cache/huggingface/token`, AWS/GCP/OCI/env LFI), `ai_ui_and_devserver_lfi` ([Gradio](https://www.gradio.app/), MLflow `/get-artifact`, Vite/Next/Nuxt/Webpack LFI), `framework_proto_rce` (RSC Flight & Vite `/@id/__vite-browser-external:` RCE), or `commodity_os_cms_lfi` (`win.ini`, `/etc/passwd`, Metabase, legacy CMS/appliance scans).
+  - `exploit_class` *(when an exploit/LFI probe is detected)*: `ai_platform_rce_ssrf` ([LiteLLM](https://github.com/BerriAI/litellm) SSRF, [Open WebUI](https://openwebui.com/) RCE, [NVIDIA Triton](https://github.com/triton-inference-server/server) model load, [n8n](https://n8n.io/) workflow exec, [OpenClaw](https://openclaw.ai/) `system.run`/`node.invoke`/`exec.run`, [Ollama](https://ollama.com/) model mutation), `ai_auth_takeover` (Open WebUI signup/signin/config-export, n8n login, `Authorization: Bearer` dictionary brute-force), `cloud_and_ai_secret_lfi` (`/.claude`, `/.codex`, `/.openclaw`, `/.n8n`, `/.cache/huggingface/token`, OpenClaw secret/transcript RPC probes, AWS/GCP/OCI/env LFI), `ai_ui_and_devserver_lfi` ([Gradio](https://www.gradio.app/), MLflow `/get-artifact`, Vite/Next/Nuxt/Webpack LFI), `framework_proto_rce` (RSC Flight & Vite `/@id/__vite-browser-external:` RCE), or `commodity_os_cms_lfi` (`win.ini`, `/etc/passwd`, Metabase, legacy CMS/appliance scans).
 - **MCP & LLM Protocol Metadata (when present):**
   - **Descriptive MCP fields (non-verdict invariant):** `mcp_version_label` (maps `2024-11-05`, `2025-03-26`, `2025-06-18`, `2025-11-25` to their protocol capabilities), `mcp_lifecycle_action` (Handshake, Discovery, Resource Collection, Tool Execution, or `DELETE /mcp` Session Teardown), `mcp_wire_version`, `jsonrpc_method`, `mcp_session_id`, `mcp_client_name`, `mcp_client_version`, `tool_name`, `tool_arguments`.
-  - **LLM verification & prompt fields:** `llm_model`, `llm_probe_type` (`tool_call_probe`, `identity_math_check`, `context_padding_probe`, `liveness_ping`, `substantive_prompt`), `llm_has_tools`, `llm_tool_names`, `llm_stream`, `llm_prompt_chars`, `llm_messages`, `llm_prompt`, plus canary replay metrics (`canary_surface`, `token_dwell_ms`, `cross_ip_replay`).
+  - **LLM verification & prompt fields:** `llm_model`, `llm_probe_type` (`tool_call_probe`, `identity_math_check`, `arithmetic_verification_check`, `bogus_model_probe`, `embedding_model_chat_mismatch`, `unadvertised_model_probe`, `invalid_model_request`, `context_padding_probe`, `liveness_ping`, `substantive_prompt`), `llm_has_tools`, `llm_tool_names`, `llm_stream`, `llm_prompt_chars`, `llm_messages`, `llm_prompt`, `llm_prompt_preview`, `prompt_words`, plus canary replay metrics (`canary_surface`, `token_dwell_ms`, `cross_ip_replay`).
 
 ---
 
@@ -117,7 +117,8 @@ Every request emits a single ECS-friendly JSONL record (`type: "AgentPot"`, with
 ## Repository Layout & Companion Integrations
 
 - `docker/agentpot/` — Hardened [Alpine Linux](https://alpinelinux.org/) / [Docker](https://www.docker.com/) build (`Dockerfile`, `docker-compose.yml`, `dist/agentpot.py`, `dist/test_agentpot.py`).
-- `tpot-integration/` — [Elastic Logstash](https://www.elastic.co/logstash) config (`logstash_agentpot.conf` with persistent `sincedb_path`), [Suricata](https://suricata.io/) rules (`suricata_agentic.rules`, `SID 9100001–9100025`), [Honeyaml](https://github.com/mmta/honeyaml) static fallback routes (`honeyaml_ai_routes.yml`), and a `26`-panel [Elastic Kibana](https://www.elastic.co/kibana) dashboard (`kibana_agentpot_dashboard.ndjson`, generated by `build_kibana_agentpot_dashboard.py`).
+- `tpot-integration/` — [Elastic Logstash](https://www.elastic.co/logstash) config (`logstash_agentpot.conf` with persistent `sincedb_path`), [Suricata](https://suricata.io/) rules (`suricata_agentic.rules`, `SID 9100001–9100026`), [Honeyaml](https://github.com/mmta/honeyaml) static fallback routes (`honeyaml_ai_routes.yml`), and a `26`-panel [Elastic Kibana](https://www.elastic.co/kibana) dashboard (`kibana_agentpot_dashboard.ndjson`, generated by `build_kibana_agentpot_dashboard.py`).
+- [CHANGELOG.md](./CHANGELOG.md) — Versioned release notes and upgrade history.
 - [AGENTS.md](./AGENTS.md) — Architecture invariants, ELK/Kibana pipeline trust contracts, and verification checklist for coding agents and contributors.
 - [HANDOFF.md](./HANDOFF.md) — T-Pot host deployment guide and upstream contribution checklist for [telekom-security/tpotce](https://github.com/telekom-security/tpotce).
 - [SECURITY.md](./SECURITY.md) — Vulnerability disclosure policy and defensive boundary specification.
