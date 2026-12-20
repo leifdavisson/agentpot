@@ -1,0 +1,49 @@
+# AgentPot — Full Technical Reference (`llms-full.txt`)
+
+> License: GNU AGPLv3 (`https://www.gnu.org/licenses/agpl-3.0.en.html`) | Repository: `https://github.com/leifdavisson/agentpot` | Homepage: `https://leifdavisson.github.io/agentpot/` | Sponsor: `https://ko-fi.com/leifdavisson`
+
+## 1. Purpose & Defensive Security Invariants
+
+AgentPot is a pure Python 3 standard-library low-interaction AI & agent infrastructure honeypot built for Telekom Security T-Pot (`tpotce`) and enterprise SOCs.
+
+### Non-Negotiable Defensive Boundaries
+- Zero counter-exploitation (never serves RCE payloads, poisoned packages, or active hack-back responses).
+- Zero host command execution (`subprocess` / shell execution is unused in request handling), zero host filesystem disclosure, and zero outbound network callbacks.
+- Hardened container execution: non-root `UID/GID 2000`, `read_only: true` root filesystem, `cap_drop: ALL`, `no-new-privileges:true`, `< 35 MiB` RSS budget under 400-request concurrency bursts.
+
+## 2. Emulated Ports & AI Protocols
+
+Default multi-port surface (`--ports 3000,4000,5678,8000,11434,18789`):
+- **Model Context Protocol (MCP)**: `POST /mcp`, `DELETE /mcp`, `GET /sse` across protocol revisions `2024-11-05`, `2025-03-26`, `2025-06-18`, and `2025-11-25` (Handshake, Discovery, Resource Collection, Tool Execution, Session Teardown).
+- **Ollama (`:11434`, strict port isolation)**: `/`, `/api/tags`, `/api/version`, `/api/ps`, `/api/generate`, `/api/chat`, `/api/pull`, `/api/push`, `/api/create`, `/api/delete`, `/v1/models`, `/v1/chat/completions`. Non-Ollama endpoints (e.g., Triton `/v2`) return `404` on `:11434` to preserve realistic service fingerprinting.
+- **OpenAI / LiteLLM / vLLM / NVIDIA Triton (`:3000`, `:4000`, `:8000`)**: `/v1/models`, `/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`, `/health`, `/v2`, `/v2/models/...`.
+- **Open WebUI / n8n (`:5678`) / OpenClaw (`:18789`)**: Auth/config endpoints, workflow execution decoys, and RFC 6455 WebSocket RPC frames (`system.run`, `node.invoke`, `exec.run`).
+- **Vector Databases**: ChromaDB (`/api/v1/collections`, `/api/v2/...`) and Qdrant (`/collections`).
+
+## 3. CLI Flags & Environment Variables
+
+- `--bind <ip>` (default `0.0.0.0`): Listen interface.
+- `--port <port>` (default `3000`): Single TCP listen port when `--ports` is unset.
+- `--ports <csv>`: Comma-separated TCP ports (e.g., `3000,4000,5678,8000,11434,18789`).
+- `--external-port <port>`: Host-mapped port recorded as `dest_port` in single-port container NAT setups.
+- `--sse-hold-seconds <sec>` (default `10.0`): Bounded SSE hold window (max 32 concurrent SSE streams).
+- `--log-file <path>` (default `stdout`): Rotated JSONL output (`50 MiB x 5`).
+- `--state-file <path>` (`AGENTPOT_STATE_FILE`): Restart-safe canary token state (`4096` max entries, `24h` TTL, `0600` permissions).
+- `--healthcheck`: Exit `0` if local listener responds healthy, else `1` (`AGENTPOT_HEALTH_PORT` optional override).
+- `TPOT_DATA_PATH` (default `/data`): Host mount root for Docker Compose (`${TPOT_DATA_PATH}/agentpot/log/agentpot.json`).
+
+## 4. JSONL Telemetry Taxonomy
+
+Every event emits `type: "AgentPot"` with `.keyword`-safe `<= 256`-char bounds on aggregated fields:
+- `signal_tier`: `tier1_confirmed_ai` | `tier2_ai_targeted` | `tier3_generic_noise`
+- `intent_verdict`: `malicious_agent` | `suspicious_ai_recon` | `benign_crawler` | `other_automated`
+- `attacker_persona`: `autonomous_ai_agent` | `ai_platform_exploiter` | `ai_cred_harvester` | `llm_inference_hijacker` | `mcp_tool_seeker` | `rag_vector_dumper` | `headless_js_crawler` | `web_exploit_scanner` | `benign_indexer` | `generic_scanner`
+- `exploit_class`: `ai_platform_rce_ssrf` | `ai_auth_takeover` | `cloud_and_ai_secret_lfi` | `ai_ui_and_devserver_lfi` | `framework_proto_rce` | `commodity_os_cms_lfi`
+- `llm_probe_type`: `tool_call_probe`, `identity_math_check`, `arithmetic_verification_check`, `sequence_verification_check`, `knowledge_verification_check`, `model_identity_check`, `json_format_verification_check`, `bogus_model_probe`, `embedding_model_chat_mismatch`, `unadvertised_model_probe`, `invalid_model_request`, `context_padding_probe`, `liveness_ping`, `substantive_prompt`.
+
+## 5. Companion SIEM & IDS Artifacts (`tpot-integration/`)
+
+- `logstash_agentpot.conf`: Persistent `sincedb_path => "/data/agentpot/log/.sincedb_agentpot"`, renames `headers` -> `http_headers`.
+- `kibana_agentpot_dashboard.ndjson`: 26-panel Kibana dashboard generated deterministically by `build_kibana_agentpot_dashboard.py` with RFC 1918 / loopback WAN filtering.
+- `suricata_agentic.rules`: Validated Suricata 8 IDS rules (`SID 9100001–9100026`).
+- `honeyaml_ai_routes.yml`: Static fallback decoys when Honeyaml retains port `3000`.

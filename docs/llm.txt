@@ -1,0 +1,26 @@
+# AgentPot
+
+> Strictly passive, zero-dependency Python 3 AI, Model Context Protocol (MCP), Ollama, OpenAI, LiteLLM, Open WebUI, n8n, OpenClaw, vLLM, NVIDIA Triton, ChromaDB, and Qdrant deception honeypot for Telekom Security T-Pot (`tpotce`) and enterprise SOC teams (GNU AGPLv3).
+
+AgentPot gives Blue Teams empirical visibility into LLMjackers, credential harvesters, and autonomous AI agents probing exposed AI infrastructure—without running a defender-side LLM/GPU (`0` pip dependencies, `< 30 MiB` container RSS, `< 5 ms` p95 latency) and with zero hack-back, zero shell execution, and zero outbound network egress.
+
+## Quickstart & CLI
+
+- Standalone Python 3.10+: `python3 docker/agentpot/dist/agentpot.py --bind 127.0.0.1 --ports 3000,4000,5678,8000,11434,18789`
+- Hardened Docker Compose: `TPOT_DATA_PATH=/tmp/agentpot-data docker compose -f docker/agentpot/docker-compose.yml up -d --build`
+- Healthcheck: `python3 docker/agentpot/dist/agentpot.py --healthcheck`
+- Unit Test Suite (72 tests): `python3 -m unittest discover -s docker/agentpot/dist -v`
+
+## Documentation
+
+- [Project Homepage](https://leifdavisson.github.io/agentpot/): Interactive telemetry preview, emulated AI surfaces, and deployment overview.
+- [GitHub Repository & README](https://github.com/leifdavisson/agentpot/blob/main/README.md): CLI flags, environment variables, JSONL telemetry schema, and T-Pot port 3000 conflict guidance.
+- [Architecture & Pipeline Invariants (AGENTS.md)](https://github.com/leifdavisson/agentpot/blob/main/AGENTS.md): Security boundaries, Kibana KQL trust invariants, and contributor verification gates.
+- [T-Pot Deployment & Upstream Handoff (HANDOFF.md)](https://github.com/leifdavisson/agentpot/blob/main/HANDOFF.md): Host integration steps for Telekom Security T-Pot, Logstash, Kibana (26 panels), and Suricata (`SID 9100001-9100026`).
+- [Security Policy (SECURITY.md)](https://github.com/leifdavisson/agentpot/blob/main/SECURITY.md): Strictly defensive boundary specification (UID 2000, `read_only: true`, `cap_drop: ALL`).
+- [Funding & Sponsorship (FUNDING.md)](https://github.com/leifdavisson/agentpot/blob/main/FUNDING.md): Support sensor hosting and decoy R&D via [Ko-fi](https://ko-fi.com/leifdavisson).
+
+## Optional
+
+- [Full Technical Digest (llms-full.txt)](https://leifdavisson.github.io/agentpot/llms-full.txt): Complete CLI flag table, classification taxonomy (`signal_tier`, `intent_verdict`, `attacker_persona`, `exploit_class`), and ELK/Suricata integration specifications.
+- [Follow Your Technolust Lab Hub](https://leifdavisson.github.io/): Sister open-source security and network engineering tools by Leif Davisson.

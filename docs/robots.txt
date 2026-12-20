@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://leifdavisson.github.io/agentpot/sitemap.xml
+# LLM / AI Context Index: https://leifdavisson.github.io/agentpot/llms.txt

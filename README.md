@@ -1,5 +1,10 @@
 # AgentPot — Passive AI, MCP & LLM Honeypot for T-Pot
 
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-3b82f6.svg)](https://www.gnu.org/licenses/agpl-3.0.en.html)
+[![Project Page](https://img.shields.io/badge/Technolust_Docs-GitHub_Pages-10b981)](https://leifdavisson.github.io/agentpot/)
+[![LLMs.txt](https://img.shields.io/badge/AI_Context-llms.txt-a855f7)](https://leifdavisson.github.io/agentpot/llms.txt)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-Fuel_the_Lab-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/leifdavisson)
+
 > **License:** [GNU AGPLv3](https://www.gnu.org/licenses/agpl-3.0.en.html) · **Target Platform:** [Telekom Security T-Pot (`tpotce`)](https://github.com/telekom-security/tpotce) · **Runtime:** Pure [Python](https://www.python.org/) 3 stdlib (`0` external [`pip`](https://pip.pypa.io/) dependencies, `0` defender-side LLMs)
 
 ## What AgentPot Is
@@ -123,7 +128,14 @@ Every request emits a single ECS-friendly JSONL record (`type: "AgentPot"`, with
 - [HANDOFF.md](./HANDOFF.md) — T-Pot host deployment guide and upstream contribution checklist for [telekom-security/tpotce](https://github.com/telekom-security/tpotce).
 - [SECURITY.md](./SECURITY.md) — Vulnerability disclosure policy and defensive boundary specification.
 - [BACKLOG.md](./BACKLOG.md) — Demand-gated roadmap of future surfaces and integrations.
+- [FUNDING.md](./FUNDING.md) — Lab sponsorship terms and [Ko-fi (`ko-fi.com/leifdavisson`)](https://ko-fi.com/leifdavisson) support details.
 - [lab/README.md](./lab/README.md) & [lab/LAB_NOTEBOOK.md](./lab/LAB_NOTEBOOK.md) — Local `127.0.0.1` evaluation harness and validation records.
+
+---
+
+## Fuel the Lab (Sponsorship)
+
+AgentPot is maintained independently under [GNU AGPLv3](./LICENSE). If AgentPot helps your SOC, research lab, or [Telekom Security T-Pot](https://github.com/telekom-security/tpotce) sensor fleet separate real MCP/LLM attacker tradecraft from internet background radiation, consider fueling ongoing sensor hosting and decoy research via **[Ko-fi (`https://ko-fi.com/leifdavisson`)](https://ko-fi.com/leifdavisson)** (see [FUNDING.md](./FUNDING.md)).
 
 ---
 
