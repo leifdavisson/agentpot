@@ -6,6 +6,20 @@ All notable changes to **AgentPot** are documented in this file. Formats follow 
 
 ---
 
+## [v0.2.2] - 2026-12-20
+
+### Added
+- **Deterministic Multilingual, Trivia, Sequence & JSON-Mode LLM Verifiers:** Added bounded zero-`eval` handlers for integer counting sequences (`<= 100` items, `sequence_verification_check`), canonical world-capital and factual liveness trivia (`knowledge_verification_check`), English/Chinese/Russian model self-introductions and greetings (`model_identity_check`), structured JSON output mode (`response_format` / `format="json"`, `json_format_verification_check`), and city parameter synthesis for function-calling probes while keeping substantive code-gen and creative-writing prompts on the static busy stub.
+- **Cross-IP URL Breadcrumb Correlation:** Wired `BREADCRUMB_PATH_RE` path matches through `CanaryTracker` replay metadata so cross-circuit / multi-node URL breadcrumb walks emit `canary_cross_ip_replayed`, `cross_ip_replay`, `canary_surface`, and `token_dwell_ms` alongside `breadcrumb_followed`.
+
+### Security
+- **Non-Backtracking $O(N)$ Arithmetic Expression Scanner (`CWE-1333`):** Replaced backtracking arithmetic extraction regular expressions with a single-pass character-run scanner feeding `_safe_eval_arithmetic_ast`, eliminating exponential ReDoS CPU lockups on malformed operator/parenthesis sequences.
+- **HTTP/1.1 Oversized Body Isolation & Bounded JSON Depth (`CWE-444`, `CWE-674`):** Enforced `Connection: close` socket termination whenever `Content-Length` or chunked bodies exceed `MAX_BODY_BYTES` (`1 MiB`) or contain malformed chunk framing (preventing HTTP/1.1 keep-alive stream desynchronization and body-tail IDS bypass while preserving persistent keep-alive for normal pooled agent sessions), and added `_safe_json_loads(max_depth=64)` across HTTP `POST`, [OpenClaw](https://openclaw.ai/) WebSocket RPC frames, and [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) `tool_arguments` to prevent `RecursionError` stack-overflow telemetry drops.
+- **Bounded Worker Pool, Loopback Health Fast-Lane & `CanaryTracker` Hardening (`CWE-400`, `CWE-20`):** Replaced unbounded thread-per-connection dispatch with a shared `ThreadPoolExecutor(max_workers=64)` plus a reserved loopback `--healthcheck` fast-lane inside `pids_limit: 128`; added `5 s` disk-flush debouncing and low-priority `html_root`/`robots_txt` LRU eviction in `CanaryTracker` to protect credential honey-keys under volumetric `/` sweeps; and enforced strict string/integer JSON type checks on `model` and `max_tokens`.
+- **Supply-Chain & [Elastic Logstash](https://www.elastic.co/logstash) Rollover Hardening:** Digest-pinned [Alpine Linux](https://alpinelinux.org/) `3.25` in `docker/agentpot/Dockerfile`, added a pre-push [Aqua Trivy](https://github.com/aquasecurity/trivy) `CRITICAL,HIGH` release gate and tag-only [GitHub Container Registry](https://ghcr.io/) pushes in `.github/workflows/release.yml`, updated `SECURITY.md` supported versions to `0.2.x`, added `agentpot.json.1` rollover tracking in `tpot-integration/logstash_agentpot.conf`, and expanded the automated unit test suite to **`71` tests**.
+
+---
+
 ## [v0.2.1] - 2026-12-19
 
 ### Security

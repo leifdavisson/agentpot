@@ -47,7 +47,7 @@ curl -s -X POST http://127.0.0.1:3000/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":"smoke-test","version":"0.1.0"}}}'
 ```
 
-Run the `63`-test automated unit suite:
+Run the `71`-test automated unit suite:
 
 ```bash
 python3 -m unittest discover -s docker/agentpot/dist -v
@@ -102,7 +102,7 @@ Every request emits a single ECS-friendly JSONL record (`type: "AgentPot"`, with
   - `exploit_class` *(when an exploit/LFI probe is detected)*: `ai_platform_rce_ssrf` ([LiteLLM](https://github.com/BerriAI/litellm) SSRF, [Open WebUI](https://openwebui.com/) RCE, [NVIDIA Triton](https://github.com/triton-inference-server/server) model load, [n8n](https://n8n.io/) workflow exec, [OpenClaw](https://openclaw.ai/) `system.run`/`node.invoke`/`exec.run`, [Ollama](https://ollama.com/) model mutation), `ai_auth_takeover` (Open WebUI signup/signin/config-export, n8n login, `Authorization: Bearer` dictionary brute-force), `cloud_and_ai_secret_lfi` (`/.claude`, `/.codex`, `/.openclaw`, `/.n8n`, `/.cache/huggingface/token`, OpenClaw secret/transcript RPC probes, AWS/GCP/OCI/env LFI), `ai_ui_and_devserver_lfi` ([Gradio](https://www.gradio.app/), MLflow `/get-artifact`, Vite/Next/Nuxt/Webpack LFI), `framework_proto_rce` (RSC Flight & Vite `/@id/__vite-browser-external:` RCE), or `commodity_os_cms_lfi` (`win.ini`, `/etc/passwd`, Metabase, legacy CMS/appliance scans).
 - **MCP & LLM Protocol Metadata (when present):**
   - **Descriptive MCP fields (non-verdict invariant):** `mcp_version_label` (maps `2024-11-05`, `2025-03-26`, `2025-06-18`, `2025-11-25` to their protocol capabilities), `mcp_lifecycle_action` (Handshake, Discovery, Resource Collection, Tool Execution, or `DELETE /mcp` Session Teardown), `mcp_wire_version`, `jsonrpc_method`, `mcp_session_id`, `mcp_client_name`, `mcp_client_version`, `tool_name`, `tool_arguments`.
-  - **LLM verification & prompt fields:** `llm_model`, `llm_probe_type` (`tool_call_probe`, `identity_math_check`, `arithmetic_verification_check`, `bogus_model_probe`, `embedding_model_chat_mismatch`, `unadvertised_model_probe`, `invalid_model_request`, `context_padding_probe`, `liveness_ping`, `substantive_prompt`), `llm_has_tools`, `llm_tool_names`, `llm_stream`, `llm_prompt_chars`, `llm_messages`, `llm_prompt`, `llm_prompt_preview`, `prompt_words`, plus canary replay metrics (`canary_surface`, `token_dwell_ms`, `cross_ip_replay`).
+  - **LLM verification & prompt fields:** `llm_model`, `llm_probe_type` (`tool_call_probe`, `identity_math_check`, `arithmetic_verification_check`, `sequence_verification_check`, `knowledge_verification_check`, `model_identity_check`, `json_format_verification_check`, `bogus_model_probe`, `embedding_model_chat_mismatch`, `unadvertised_model_probe`, `invalid_model_request`, `context_padding_probe`, `liveness_ping`, `substantive_prompt`), `llm_has_tools`, `llm_tool_names`, `llm_stream`, `llm_prompt_chars`, `llm_messages`, `llm_prompt`, `llm_prompt_preview`, `prompt_words`, plus canary replay metrics (`canary_surface`, `token_dwell_ms`, `cross_ip_replay`).
 
 ---
 

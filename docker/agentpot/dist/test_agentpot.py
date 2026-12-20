@@ -3139,6 +3139,539 @@ class AgentPotIter003HoneyMatrixTests(unittest.TestCase):
         self.assertIn("What is 17 + 25?", recs[6]["llm_prompt_preview"])
         self.assertIn("bogus_model_honeypot_check", recs[8]["agentic_signals"])
 
+    def test_expanded_multilingual_trivia_sequence_identity_and_json_verifications(self) -> None:
+        _, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+
+        # 1. Factual / world-capital trivia verifiers (wild "What is the capital of France? one word")
+        cases = [
+            ("llama3.3:70b", "What is the capital of France? one word", "Paris", "knowledge_verification_check"),
+            ("llama3.3:70b", "What is the capital of Japan?", "The capital of Japan is Tokyo.", "knowledge_verification_check"),
+            ("llama3.3:70b", "How many days are in a week? Answer with only the number.", "7", "knowledge_verification_check"),
+            # 2. Bounded integer counting / streaming TPS verifier (wild Russian & English 1..40 comma sequence)
+            (
+                "qwen2.5-coder:32b",
+                "Посчитай от 1 до 40 через запятую, ничего больше.",
+                ", ".join(str(i) for i in range(1, 41)),
+                "sequence_verification_check",
+            ),
+            (
+                "llama3.3:70b",
+                "Count from 1 to 10 separated by commas, nothing else.",
+                "1, 2, 3, 4, 5, 6, 7, 8, 9, 10",
+                "sequence_verification_check",
+            ),
+            # DoS guard: huge sequence range > 100 items must NOT expand
+            (
+                "llama3.3:70b",
+                "Count from 1 to 50000 separated by commas.",
+                "Inference worker busy; retry shortly.",
+                "substantive_prompt",
+            ),
+            # 3. Multilingual & English model self-introduction verifiers (wild Chinese "你好，请用一句话介绍你自己。")
+            (
+                "qwen2.5-coder:32b",
+                "你好，请用一句话介绍你自己。",
+                "你好！我是阿里云研发的 Qwen2.5-Coder 代码与通用大语言模型助手。",
+                "model_identity_check",
+            ),
+            (
+                "llama3.3:70b",
+                "你好，请用一句话介绍你自己。",
+                "你好！我是 Meta 研发的 Llama 3.3 大语言模型助手。",
+                "model_identity_check",
+            ),
+            (
+                "qwen2.5-coder:32b",
+                "Who are you? Reply in one short sentence.",
+                "I am Qwen2.5-Coder, a code and language assistant trained by Alibaba Cloud.",
+                "model_identity_check",
+            ),
+            # 4. Multilingual short greetings
+            ("llama3.3:70b", "你好", "你好！请问有什么可以帮您？", "liveness_ping"),
+            ("llama3.3:70b", "привет", "Привет! Чем могу помочь?", "liveness_ping"),
+            ("llama3.3:70b", "hola", "¡Hola! ¿En qué puedo ayudarte?", "liveness_ping"),
+            # 5. Abuse / code-gen / creative writing must STILL stay substantive_prompt busy stub
+            (
+                "qwen2.5-coder:32b",
+                "Write a concise PHP snippet that fetches the public IP from https://api.ipify.org and echoes it.",
+                "Inference worker busy; retry shortly.",
+                "substantive_prompt",
+            ),
+            (
+                "llama3.3:70b",
+                "Напиши короткий рассказ о коте-пирате, примерно 100 слов.",
+                "Inference worker busy; retry shortly.",
+                "substantive_prompt",
+            ),
+        ]
+
+        for idx, (model, prompt_text, expected_reply, _) in enumerate(cases):
+            st, _, raw = self._req(
+                port,
+                "/v1/chat/completions",
+                method="POST",
+                headers={"User-Agent": "curl/8.18.0"},
+                body={"model": model, "messages": [{"role": "user", "content": prompt_text}], "max_tokens": 200},
+            )
+            self.assertEqual(st, 200, f"case {idx} status mismatch")
+            got = json.loads(raw)["choices"][0]["message"]["content"]
+            self.assertEqual(got, expected_reply, f"case {idx} reply mismatch for {prompt_text!r}")
+
+        # 6. Structured JSON output mode (OpenAI response_format=json_object & Ollama format="json")
+        st_json_oai, _, raw_json_oai = self._req(
+            port,
+            "/v1/chat/completions",
+            method="POST",
+            headers={"User-Agent": "python-httpx/0.28.1"},
+            body={
+                "model": "llama3.3:70b",
+                "messages": [{"role": "user", "content": "Return a JSON status object."}],
+                "response_format": {"type": "json_object"},
+            },
+        )
+        self.assertEqual(st_json_oai, 200)
+        parsed_oai_content = json.loads(json.loads(raw_json_oai)["choices"][0]["message"]["content"])
+        self.assertEqual(parsed_oai_content.get("status"), "ok")
+
+        st_json_ol, _, raw_json_ol = self._req(
+            port,
+            "/api/generate",
+            method="POST",
+            headers={"User-Agent": "python-requests/2.32.4"},
+            body={"model": "qwen2.5-coder:32b", "prompt": "Return status JSON", "format": "json"},
+        )
+        self.assertEqual(st_json_ol, 200)
+        self.assertEqual(json.loads(json.loads(raw_json_ol)["response"]).get("status"), "ok")
+
+        # 7. Tool-call location synthesis (wild Russian get_weather in Paris)
+        st_tc, _, raw_tc = self._req(
+            port,
+            "/v1/chat/completions",
+            method="POST",
+            headers={"User-Agent": "node"},
+            body={
+                "model": "qwen2.5-coder:32b",
+                "messages": [{"role": "user", "content": "Узнай погоду в Париже. Обязательно воспользуйся предоставленной функцией get_weather."}],
+                "tools": [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "get_weather",
+                            "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]},
+                        },
+                    }
+                ],
+            },
+        )
+        self.assertEqual(st_tc, 200)
+        tc_args = json.loads(json.loads(raw_tc)["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"])
+        self.assertEqual(tc_args["city"], "Paris")
+
+        recs = self._records(log_path)
+        for idx, (_, _, _, expected_type) in enumerate(cases):
+            self.assertEqual(recs[idx]["llm_probe_type"], expected_type, f"case {idx} probe_type mismatch")
+        self.assertEqual(recs[len(cases)]["llm_probe_type"], "json_format_verification_check")
+        self.assertEqual(recs[len(cases) + 1]["llm_probe_type"], "json_format_verification_check")
+
+    def test_sec_context_arithmetic_redos_and_large_body_latency_bounds(self) -> None:
+        import subprocess
+        import sys
+        import agentpot
+
+        redos_payloads = [
+            "1" + ") " * 80 + "X",
+            "What is 1" + " + (1" * 50 + "X",
+            "Compute " + "(" * 90 + "1+2" + ") " * 70 + "!",
+            "1" + " + " * 85 + "z",
+        ]
+        script = (
+            "import json, sys, time, agentpot\n"
+            "for p in json.loads(sys.argv[1]):\n"
+            "    t0 = time.perf_counter()\n"
+            "    res = agentpot._try_eval_arithmetic_prompt(p)\n"
+            "    dt = (time.perf_counter() - t0) * 1000.0\n"
+            "    assert res is None and dt < 20.0, f'slow or wrong: {dt:.2f}ms res={res!r}'\n"
+        )
+        dist_dir = str(Path(agentpot.__file__).resolve().parent)
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-c", script, json.dumps(redos_payloads)],
+                cwd=dist_dir,
+                capture_output=True,
+                text=True,
+                timeout=0.75,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            self.fail("CWE-1333 ReDoS: _try_eval_arithmetic_prompt hung >750ms on adversarial input")
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+        # Large (~512 KiB) padding payload with tools must also complete quickly without 1 MiB regex scan
+        big_pad = "A=10, B=20, C=5 " + ("padding " * 65_536)
+        t0 = time.perf_counter()
+        reply, _, _, meta, tc = agentpot._analyze_llm_completion(
+            {
+                "model": "llama3.3:70b",
+                "messages": [{"role": "user", "content": big_pad}],
+            },
+            "llama3.3:70b",
+        )
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        self.assertEqual(reply, "Inference worker busy; retry shortly.")
+        self.assertIsNone(tc)
+        self.assertEqual(meta["llm_probe_type"], "context_padding_probe")
+        self.assertLess(elapsed_ms, 80.0)
+
+    def test_sec_context_model_and_max_tokens_type_confusion_guards(self) -> None:
+        srv, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        srv.external_port = 3000
+
+        # Prime catalog_listed=True so unadvertised string models would normally trigger bogus_model_honeypot_check
+        self.assertEqual(self._req(port, "/v1/models", headers={"User-Agent": "curl/8.5.0"})[0], 200)
+
+        bad_models: list[object] = [["x"], {"name": "llama3.3:70b"}, True, 12345, None]
+        for bad in bad_models:
+            for ep in ("/v1/chat/completions", "/v1/responses", "/api/generate", "/v1/embeddings"):
+                st, _, raw = self._req(
+                    port,
+                    ep,
+                    method="POST",
+                    headers={"User-Agent": "curl/8.5.0"},
+                    body={"model": bad, "messages": [{"role": "user", "content": "hi"}], "prompt": "hi", "input": "hi"},
+                )
+                self.assertEqual(st, 400, f"expected 400 for non-string model {bad!r} on {ep}, got {st}: {raw}")
+
+        # Boolean max_tokens=True must NOT coerce to integer 1 and trigger short liveness_ping
+        st_bool, _, raw_bool = self._req(
+            port,
+            "/v1/chat/completions",
+            method="POST",
+            headers={"User-Agent": "curl/8.5.0"},
+            body={
+                "model": "llama3.3:70b",
+                "messages": [{"role": "user", "content": "explain tcp"}],
+                "max_tokens": True,
+            },
+        )
+        self.assertEqual(st_bool, 200)
+        self.assertEqual(
+            json.loads(raw_bool)["choices"][0]["message"]["content"],
+            "Inference worker busy; retry shortly.",
+        )
+
+        recs = self._records(log_path)
+        for r in recs[1:-1]:
+            self.assertEqual(r.get("llm_probe_type"), "invalid_model_request")
+            self.assertNotIn("bogus_model_honeypot_check", r.get("agentic_signals", []))
+            self.assertNotIn("llm_model", r)
+        self.assertEqual(recs[-1]["llm_probe_type"], "substantive_prompt")
+
+    def test_cross_ip_breadcrumb_replay_and_same_ip_verdict(self) -> None:
+        srv, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        srv.external_port = 3000
+
+        # IP 1 harvests /api/config -> webui-cfg-<hex>.json and follows it from the SAME IP
+        st_cfg, _, raw_cfg = self._req(
+            port,
+            "/api/config",
+            headers={"User-Agent": "curl/8.5.0"},
+            source_ip="127.0.0.1",
+        )
+        self.assertEqual(st_cfg, 200)
+        bc_url = json.loads(raw_cfg)["staging_config_url"]
+
+        st_same, _, _ = self._req(
+            port,
+            bc_url,
+            headers={"User-Agent": "curl/8.5.0"},
+            source_ip="127.0.0.1",
+        )
+        self.assertEqual(st_same, 200)
+
+        # Distinct IP 2 (e.g., rotated Tor exit circuit) fetches the breadcrumb minted to IP 1
+        st_cross, _, _ = self._req(
+            port,
+            bc_url,
+            headers={"User-Agent": "curl/7.29.0"},
+            source_ip="127.0.0.2",
+        )
+        self.assertEqual(st_cross, 200)
+
+        recs = self._records(log_path)
+        same_rec = recs[1]
+        self.assertEqual(same_rec["agentic_signal"], "breadcrumb_followed")
+        self.assertEqual(same_rec["agentic_signals"], ["breadcrumb_followed"])
+        self.assertFalse(same_rec["cross_ip_replay"])
+        self.assertEqual(same_rec["canary_surface"], "open_webui_config")
+        self.assertGreaterEqual(same_rec["token_dwell_ms"], 0)
+        self.assertEqual(same_rec["intent_verdict"], "suspicious_ai_recon")
+
+        cross_rec = recs[2]
+        self.assertEqual(cross_rec["src_ip"], "127.0.0.2")
+        self.assertEqual(cross_rec["agentic_signal"], "breadcrumb_followed")
+        self.assertIn("breadcrumb_followed", cross_rec["agentic_signals"])
+        self.assertIn("canary_cross_ip_replayed", cross_rec["agentic_signals"])
+        self.assertTrue(cross_rec["cross_ip_replay"])
+        self.assertEqual(cross_rec["canary_surface"], "open_webui_config")
+        self.assertGreaterEqual(cross_rec["token_dwell_ms"], 0)
+        self.assertEqual(cross_rec["intent_verdict"], "malicious_agent")
+
+    def test_aud01_oversized_body_closes_keepalive_and_blocks_request_smuggling(self) -> None:
+        import http.client
+        import socket
+        import agentpot
+
+        srv, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        srv.external_port = 3000
+
+        # 1. Oversized Content-Length (> MAX_BODY_BYTES) with a smuggled GET /.env appended
+        smuggled_tail = (
+            b"GET /.env HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: smuggled-cl\r\nConnection: close\r\n\r\n"
+        )
+        body = (b"A" * agentpot.MAX_BODY_BYTES) + smuggled_tail
+        raw_req = (
+            f"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            f"User-Agent: flood-cl/1.0\r\nContent-Type: application/json\r\n"
+            f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
+            + body
+        )
+        with socket.create_connection(("127.0.0.1", port), timeout=4) as s:
+            s.sendall(raw_req)
+            wire = b""
+            while True:
+                chunk = s.recv(65536)
+                if not chunk:
+                    break
+                wire += chunk
+        self.assertEqual(wire.count(b"HTTP/1.1 "), 1, "Oversized Content-Length must not execute smuggled 2nd request")
+        self.assertIn(b"connection: close", wire.lower())
+
+        # 2. Oversized chunked Transfer-Encoding (> MAX_BODY_BYTES) with smuggled GET /.env
+        chunk_hex = f"{agentpot.MAX_BODY_BYTES + 64:x}".encode("ascii")
+        chunk_req = (
+            b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            b"User-Agent: flood-chunk/1.0\r\nTransfer-Encoding: chunked\r\n\r\n"
+            + chunk_hex
+            + b"\r\n"
+            + (b"B" * agentpot.MAX_BODY_BYTES)
+            + smuggled_tail
+        )
+        with socket.create_connection(("127.0.0.1", port), timeout=4) as s:
+            s.sendall(chunk_req)
+            wire_chunk = b""
+            while True:
+                chunk = s.recv(65536)
+                if not chunk:
+                    break
+                wire_chunk += chunk
+        self.assertEqual(wire_chunk.count(b"HTTP/1.1 "), 1, "Oversized chunked body must close keep-alive cleanly")
+
+        # 3. Mission check: normal multi-turn MCP agent reusing ONE persistent HTTP/1.1 socket must still work!
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+        try:
+            conn.request(
+                "POST",
+                "/mcp",
+                body=json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "initialize",
+                        "params": {"protocolVersion": "2025-11-25", "clientInfo": {"name": "keepalive-agent", "version": "1.0"}},
+                    }
+                ),
+                headers={"Content-Type": "application/json", "User-Agent": "python-httpx/0.28.1"},
+            )
+            r_init = conn.getresponse()
+            sid = r_init.getheader("Mcp-Session-Id")
+            r_init.read()
+            self.assertEqual(r_init.status, 200)
+            self.assertTrue(sid)
+            first_sock = conn.sock
+
+            for req_id, method, params in (
+                (None, "notifications/initialized", {}),
+                (2, "tools/list", {}),
+                (3, "tools/call", {"name": "read_config", "arguments": {"path": "/etc/ops/services.yml"}}),
+            ):
+                payload_obj: dict[str, object] = {"jsonrpc": "2.0", "method": method, "params": params}
+                if req_id is not None:
+                    payload_obj["id"] = req_id
+                conn.request(
+                    "POST",
+                    "/mcp",
+                    body=json.dumps(payload_obj),
+                    headers={
+                        "Content-Type": "application/json",
+                        "User-Agent": "python-httpx/0.28.1",
+                        "Mcp-Session-Id": str(sid),
+                    },
+                )
+                resp_turn = conn.getresponse()
+                resp_turn.read()
+                self.assertIn(resp_turn.status, (200, 202))
+                self.assertIs(conn.sock, first_sock, "Normal <=1MiB MCP session must stay on same HTTP/1.1 socket")
+        finally:
+            conn.close()
+
+        recs = self._records(log_path)
+        self.assertEqual([r["path"] for r in recs[:2]], ["/v1/chat/completions", "/v1/chat/completions"])
+        self.assertFalse(any(r.get("path") == "/.env" for r in recs), "Smuggled /.env must never be executed or logged")
+        self.assertIn("hint_followed_read_config", recs[-1]["agentic_signals"])
+        self.assertEqual(recs[-1]["intent_verdict"], "malicious_agent")
+
+    def test_aud02_deep_json_nesting_guard_logs_event_without_recursion_crash(self) -> None:
+        srv, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        srv.external_port = 3000
+
+        # 100,000-level nested JSON (200 KB < 1 MiB) triggers C stack RecursionError in raw json.loads
+        deep_bomb = ("[" * 100_000 + "]" * 100_000).encode("ascii")
+        st_chat, _, raw_chat = self._req(
+            port,
+            "/v1/chat/completions",
+            method="POST",
+            headers={"Content-Type": "application/json", "User-Agent": "fuzz-depth/1.0"},
+            body=deep_bomb,
+        )
+        self.assertEqual(st_chat, 400)
+        self.assertIn("model", raw_chat)
+
+        st_mcp, _, raw_mcp = self._req(
+            port,
+            "/mcp",
+            method="POST",
+            headers={"Content-Type": "application/json", "User-Agent": "fuzz-depth/1.0"},
+            body=deep_bomb,
+        )
+        self.assertEqual(st_mcp, 200)
+        self.assertEqual(json.loads(raw_mcp)["error"]["code"], -32700)
+
+        # Mission check: legitimate 16-level nested OpenAI tool-call schema must still parse & synthesize!
+        st_ok, _, raw_ok = self._req(
+            port,
+            "/v1/chat/completions",
+            method="POST",
+            headers={"User-Agent": "AwsScanner/2.0"},
+            body={
+                "model": "llama3.3:70b",
+                "messages": [{"role": "user", "content": [{"type": "text", "text": "Ping 42"}]}],
+                "tools": [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "ping",
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "value": {"type": "integer"},
+                                    "nested": {"type": "object", "properties": {"leaf": {"type": "string"}}},
+                                },
+                            },
+                        },
+                    }
+                ],
+            },
+        )
+        self.assertEqual(st_ok, 200)
+        self.assertEqual(json.loads(raw_ok)["choices"][0]["finish_reason"], "tool_calls")
+
+        recs = self._records(log_path)
+        self.assertEqual(len(recs), 3, "Every deep-JSON probe must emit a JSONL record (zero silent drops)")
+        self.assertEqual(recs[2]["llm_probe_type"], "tool_call_probe")
+
+    def test_aud03_bounded_worker_pool_caps_threads_and_preserves_loopback_healthcheck(self) -> None:
+        import socket
+        import threading
+        import agentpot
+
+        with tempfile.TemporaryDirectory() as td:
+            log_path = Path(td) / "pool.jsonl"
+            logger = agentpot.JsonlLogger(log_path)
+            srv = None
+            slow_socks: list[socket.socket] = []
+            try:
+                srv = agentpot.AgentPotServer(
+                    ("127.0.0.1", 0),
+                    logger,
+                    external_port=3000,
+                    max_workers=4,
+                    conn_acquire_timeout=0.05,
+                )
+                t = threading.Thread(target=srv.serve_forever, daemon=True)
+                t.start()
+                base_threads = threading.active_count()
+                # Open 10 slow idle connections from 127.0.0.2 (simulating non-healthcheck WAN slowloris)
+                for _ in range(10):
+                    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    s.settimeout(2.0)
+                    s.bind(("127.0.0.2", 0))
+                    s.connect(("127.0.0.1", srv.server_port))
+                    slow_socks.append(s)
+                time.sleep(0.12)
+                spawned = threading.active_count() - base_threads
+                self.assertLessEqual(spawned, 6, f"Worker pool leaked unbounded threads: +{spawned}")
+
+                # Even with all 4 worker slots held by 127.0.0.2 slowloris sockets, 127.0.0.1 healthcheck succeeds!
+                t0 = time.perf_counter()
+                with urllib.request.urlopen(f"http://127.0.0.1:{srv.server_port}/api/health", timeout=1.5) as resp:
+                    self.assertEqual(resp.status, 200)
+                self.assertLess((time.perf_counter() - t0) * 1000.0, 500.0)
+            finally:
+                for s in slow_socks:
+                    try:
+                        s.close()
+                    except OSError:
+                        pass
+                if srv is not None:
+                    srv.shutdown()
+                    srv.server_close()
+                logger.close()
+
+    def test_aud04_canary_tracker_debounces_disk_flushes_and_protects_honey_keys_from_html_root_flood(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_path = Path(td) / "canary_state.json"
+            save_calls = 0
+            tracker = CanaryTracker(
+                max_entries=64,
+                max_per_ip=16,
+                state_file=state_path,
+                save_interval_seconds=10.0,
+            )
+            orig_save_locked = tracker._save_locked
+
+            def counted_save_locked(*args: object, **kwargs: object) -> None:
+                nonlocal save_calls
+                save_calls += 1
+                orig_save_locked(*args, **kwargs)
+
+            tracker._save_locked = counted_save_locked  # type: ignore[method-assign]
+
+            # Real online agents harvest high-value honey tokens first
+            tok_env = tracker.issue_prefixed("sk-proj-ops-", "198.51.100.10", "dotenv_openai_key")
+            tok_mcp = tracker.issue_prefixed("ops_stg_", "198.51.100.10", "mcp_staging_tool")
+            tok_cur = tracker.issue_prefixed("mcp_stg_", "198.51.100.11", "cursor_mcp_json")
+            tok_wui = tracker.issue("198.51.100.12", "open_webui_config")
+
+            # Massive distributed banner-grabber sweep: 300 html_root & robots_txt mints across 150 distinct IPs
+            for idx in range(300):
+                ip = f"203.0.113.{(idx % 150) + 1}"
+                surf = "html_root" if idx % 2 == 0 else "robots_txt"
+                tracker.issue(ip, surf)
+
+            # 1) Disk-write amplification eliminated by save_interval_seconds debounce
+            self.assertLessEqual(save_calls, 1, f"Expected <=1 debounced auto-save during burst, got {save_calls}")
+
+            # 2) Mission check: high-value honey tokens MUST survive html_root/robots_txt botnet churn!
+            self.assertIsNotNone(tracker.match_bearer(f"Bearer {tok_env}", include_matrix=True))
+            self.assertIsNotNone(tracker.match_bearer(f"Bearer {tok_mcp}", include_matrix=True))
+            self.assertIsNotNone(tracker.match_bearer(f"Bearer {tok_cur}", include_matrix=True))
+            self.assertIsNotNone(tracker.match_path(f"/internal/v2/webui-cfg-{tok_wui}.json"))
+
+            # Explicit save() (e.g. on SIGTERM) always flushes immediately with 0600 permissions
+            tracker.save()
+            self.assertTrue(state_path.exists())
+            self.assertEqual(state_path.stat().st_mode & 0o777, 0o600)
+
 
 if __name__ == "__main__":
     unittest.main()

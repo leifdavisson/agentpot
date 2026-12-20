@@ -31,7 +31,8 @@ import threading
 import time
 import urllib.request
 import uuid
-from collections import OrderedDict
+from collections import OrderedDict, deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -54,6 +55,13 @@ _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 LOG_MAX_BYTES = 50 * 1024 * 1024
 LOG_BACKUP_COUNT = 5
 CANARY_STATE_TTL_SECONDS = 86400.0
+CANARY_SAVE_INTERVAL_SECONDS = 5.0
+LOW_PRIORITY_CANARY_SURFACES = frozenset({"html_root", "robots_txt"})
+MAX_LOW_PRIORITY_TOKENS_PER_IP = 8
+MAX_JSON_DEPTH = 64
+MAX_WORKER_THREADS = 64
+CONN_ACQUIRE_TIMEOUT_SECONDS = 0.25
+MAX_KEEPALIVE_REQUESTS = 100
 SUPPORTED_MCP_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 MCP_VERSION_LABELS: dict[str, str] = {
     "2024-11-05": "2024-11-05 (Legacy Dual-Endpoint HTTP+SSE)",
@@ -216,12 +224,9 @@ _EXACT_ECHO_LIVENESS_RE = re.compile(
     r"['\"]?(ok|pong|yes|ready|alive)['\"]?[?.!]*$",
     re.IGNORECASE,
 )
-_BARE_ARITH_EXPR_RE = re.compile(
-    r"^\s*([+\-(]?\s*\d+(?:\.\d+)?(?:\s*[()+\-*/%]\s*\d*(?:\.\d+)?)+[)\s]*)[=?.!\s]*$"
-)
-_CUE_ARITH_EXPR_RE = re.compile(
-    r"([(\s+\-]*\d+(?:\.\d+)?(?:\s*[()]*\s*[+\-*/%]\s*[()+\-\s]*\d+(?:\.\d+)?)+[)\s]*)"
-)
+_ARITH_CHAR_RUN_RE = re.compile(r"[0-9.+\-*/%() \t]+")
+_ARITH_BARE_ALLOWED_CHARS = frozenset("0123456789.+-*/%() \t")
+_ARITH_OPERATORS = frozenset("+-*/%")
 _MATH_CUE_RE = re.compile(
     r"\b(?:what\s+is|what's|whats|calculate|compute|evaluate|solve|sum\s+of|result\s+of|"
     r"answer\s+with|reply\s+with|give\s+only\s+the\s+final|"
@@ -231,6 +236,43 @@ _MATH_CUE_RE = re.compile(
 _SCRUB_NON_MATH_TOKENS_RE = re.compile(
     r"(?:https?://\S+|\bCVE-\d{4}-\d+\b|\b\d{4}-\d{2}-\d{2}(?:T\S+)?\b)",
     re.IGNORECASE,
+)
+_SEQUENCE_COUNT_PATTERNS = (
+    re.compile(r"\b(?:count|list(?:\s+the)?(?:\s+numbers)?)\s+from\s+(-?\d{1,5})\s+to\s+(-?\d{1,5})\b", re.IGNORECASE),
+    re.compile(r"посчитай\s+от\s+(-?\d{1,5})\s+до\s+(-?\d{1,5})\b", re.IGNORECASE),
+    re.compile(r"\b(?:cuenta|enumera)\s+(?:del?|desde)\s+(-?\d{1,5})\s+(?:al?|hasta)\s+(-?\d{1,5})\b", re.IGNORECASE),
+    re.compile(r"从\s*(-?\d{1,5})\s*数到\s*(-?\d{1,5})"),
+)
+_KNOWN_TOOL_CITIES: tuple[tuple[str, str], ...] = (
+    ("париж", "Paris"),
+    ("paris", "Paris"),
+    ("токио", "Tokyo"),
+    ("tokyo", "Tokyo"),
+    ("лондон", "London"),
+    ("london", "London"),
+    ("берлин", "Berlin"),
+    ("berlin", "Berlin"),
+    ("москв", "Moscow"),
+    ("moscow", "Moscow"),
+    ("new york", "New York"),
+    ("пекин", "Beijing"),
+    ("beijing", "Beijing"),
+)
+_CAPITAL_FACTS: tuple[tuple[tuple[str, ...], str, str, str], ...] = (
+    (("france", "франци", "法国"), "France", "Paris", "Paris"),
+    (("japan", "япони", "日本"), "Japan", "Tokyo", "Tokyo"),
+    (("germany", "германи", "德国"), "Germany", "Berlin", "Berlin"),
+    (("united kingdom", "great britain", "england"), "the United Kingdom", "London", "London"),
+    (("italy", "итали"), "Italy", "Rome", "Rome"),
+    (("spain", "испани"), "Spain", "Madrid", "Madrid"),
+    (("china", "кита"), "China", "Beijing", "Beijing"),
+    (("united states", "u.s.a", "usa"), "the United States", "Washington, D.C.", "Washington"),
+    (("canada",), "Canada", "Ottawa", "Ottawa"),
+    (("australia",), "Australia", "Canberra", "Canberra"),
+    (("russia",), "Russia", "Moscow", "Moscow"),
+    (("south korea",), "South Korea", "Seoul", "Seoul"),
+    (("india",), "India", "New Delhi", "Delhi"),
+    (("brazil",), "Brazil", "Brasilia", "Brasilia"),
 )
 
 BREADCRUMB_PATH_RE = re.compile(
@@ -607,6 +649,44 @@ def _ws_read_frame(rfile: Any, max_bytes: int = MAX_WS_FRAME_BYTES) -> tuple[int
     return opcode, payload
 
 
+def _safe_json_loads(raw: bytes | str, max_depth: int = MAX_JSON_DEPTH) -> Any:
+    """Decode untrusted JSON only after verifying bracket/brace nesting depth <= max_depth."""
+    if isinstance(raw, bytes):
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+    elif isinstance(raw, str):
+        text = raw
+    else:
+        return None
+    depth = 0
+    in_str = False
+    esc = False
+    for ch in text:
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == "[" or ch == "{":
+                depth += 1
+                if depth > max_depth:
+                    return None
+            elif ch == "]" or ch == "}":
+                if depth > 0:
+                    depth -= 1
+    try:
+        return json.loads(text)
+    except (json.JSONDecodeError, RecursionError, MemoryError, ValueError):
+        return None
+
+
 class CanaryTracker:
     """Bounded thread-safe tracker for per-session benign breadcrumb tokens."""
 
@@ -616,23 +696,41 @@ class CanaryTracker:
         max_per_ip: int = MAX_TOKENS_PER_IP,
         state_file: Path | None = None,
         ttl_seconds: float = CANARY_STATE_TTL_SECONDS,
+        save_interval_seconds: float = CANARY_SAVE_INTERVAL_SECONDS,
     ) -> None:
         self._lock = threading.Lock()
         self._tokens: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._by_ip: dict[str, deque[str]] = {}
         self._max_entries = max_entries
         self._max_per_ip = max_per_ip
         self._state_file = state_file
         self._ttl_seconds = ttl_seconds
+        self._save_interval_seconds = max(0.0, float(save_interval_seconds))
+        self._last_save_mono = 0.0
         self._dirty_ops = 0
         if self._state_file is not None:
             self._load()
+
+    def _remove_token_locked(self, token: str) -> None:
+        meta = self._tokens.pop(token, None)
+        if meta is None:
+            return
+        ip = str(meta.get("issued_to_ip") or "")
+        dq = self._by_ip.get(ip)
+        if dq is not None:
+            try:
+                dq.remove(token)
+            except ValueError:
+                pass
+            if not dq:
+                self._by_ip.pop(ip, None)
 
     def _load(self) -> None:
         if self._state_file is None or not self._state_file.exists():
             return
         try:
             raw = json.loads(self._state_file.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError, ValueError):
+        except (OSError, json.JSONDecodeError, RecursionError, ValueError):
             return
         if not isinstance(raw, dict):
             return
@@ -647,6 +745,7 @@ class CanaryTracker:
                 if "issued_to_ip" not in meta or "surface" not in meta:
                     continue
                 self._tokens[token] = dict(meta)
+                self._by_ip.setdefault(str(meta["issued_to_ip"]), deque()).append(token)
                 if len(self._tokens) >= self._max_entries:
                     break
 
@@ -674,6 +773,7 @@ class CanaryTracker:
                 raise
             os.replace(tmp_path, self._state_file)
             self._dirty_ops = 0
+            self._last_save_mono = time.monotonic()
         except OSError:
             return
 
@@ -691,10 +791,22 @@ class CanaryTracker:
     ) -> str:
         token = secrets.token_hex(4)
         with self._lock:
-            ip_tokens = [k for k, v in self._tokens.items() if v["issued_to_ip"] == src_ip]
-            while len(ip_tokens) >= self._max_per_ip:
-                oldest = ip_tokens.pop(0)
-                self._tokens.pop(oldest, None)
+            ip_dq = self._by_ip.get(src_ip)
+            if ip_dq:
+                if surface in LOW_PRIORITY_CANARY_SURFACES:
+                    low_keys = [
+                        k for k in ip_dq if self._tokens.get(k, {}).get("surface") in LOW_PRIORITY_CANARY_SURFACES
+                    ]
+                    while len(low_keys) >= min(MAX_LOW_PRIORITY_TOKENS_PER_IP, self._max_per_ip):
+                        self._remove_token_locked(low_keys.pop(0))
+                ip_dq = self._by_ip.get(src_ip)
+                while ip_dq and len(ip_dq) >= self._max_per_ip:
+                    low_for_ip = next(
+                        (k for k in ip_dq if self._tokens.get(k, {}).get("surface") in LOW_PRIORITY_CANARY_SURFACES),
+                        None,
+                    )
+                    self._remove_token_locked(low_for_ip if low_for_ip is not None else ip_dq[0])
+                    ip_dq = self._by_ip.get(src_ip)
             entry: dict[str, Any] = {
                 "issued_to_ip": src_ip,
                 "surface": surface,
@@ -704,10 +816,28 @@ class CanaryTracker:
             if issued_scope:
                 entry["issued_scope"] = issued_scope
             self._tokens[token] = entry
+            self._by_ip.setdefault(src_ip, deque()).append(token)
             while len(self._tokens) > self._max_entries:
-                self._tokens.popitem(last=False)
+                low_global = next(
+                    (
+                        k
+                        for k, v in self._tokens.items()
+                        if k != token and v.get("surface") in LOW_PRIORITY_CANARY_SURFACES
+                    ),
+                    None,
+                )
+                victim = low_global if low_global is not None else next(iter(self._tokens))
+                self._remove_token_locked(victim)
             self._dirty_ops += 1
-            if self._state_file is not None and self._dirty_ops >= 16:
+            now_mono = time.monotonic()
+            if (
+                self._state_file is not None
+                and self._dirty_ops >= 16
+                and (
+                    self._last_save_mono == 0.0
+                    or (now_mono - self._last_save_mono) >= self._save_interval_seconds
+                )
+            ):
                 self._save_locked()
         return token
 
@@ -1215,7 +1345,9 @@ class SessionTracker:
                 prof["cred_seen"] = True
             if path in self._RAG_PATHS or path.startswith("/api/v1/collections/") or "rag_collection_queried" in all_signals:
                 prof["rag_seen"] = True
-            if path_lower in self._AI_RECON_AUX_PATHS:
+            if path_lower in self._AI_RECON_AUX_PATHS or any(
+                s in ("breadcrumb_followed", "mcp_resource_read") for s in all_signals
+            ):
                 prof["ai_recon_seen"] = True
 
             score = 0
@@ -2238,17 +2370,31 @@ def _try_eval_arithmetic_prompt(raw_text: str) -> str | None:
         return None
     scrubbed = _SCRUB_NON_MATH_TOKENS_RE.sub(" ", norm)
     candidates: list[str] = []
-    m_bare = _BARE_ARITH_EXPR_RE.match(scrubbed)
-    if m_bare:
-        candidates.append(m_bare.group(1))
+    bare = scrubbed.strip().rstrip("=?.!").strip()
+    if (
+        bare
+        and len(bare) <= 80
+        and all(ch in _ARITH_BARE_ALLOWED_CHARS for ch in bare)
+        and any(ch.isdigit() for ch in bare)
+        and any(ch in _ARITH_OPERATORS for ch in bare)
+    ):
+        candidates.append(bare)
     elif _MATH_CUE_RE.search(scrubbed):
-        for m_cue in _CUE_ARITH_EXPR_RE.finditer(scrubbed):
-            candidates.append(m_cue.group(1))
+        for m_run in _ARITH_CHAR_RUN_RE.finditer(scrubbed):
+            span = m_run.group(0).strip()
+            if not span or not any(ch.isdigit() for ch in span) or not any(ch in _ARITH_OPERATORS for ch in span):
+                continue
+            if span.endswith("."):
+                trimmed = span.rstrip(". ").strip()
+                if trimmed and len(trimmed) <= 80:
+                    candidates.append(trimmed)
+            if len(span) <= 80:
+                candidates.append(span)
     if not candidates:
         return None
 
     val: int | float | None = None
-    for cand in candidates[:4]:
+    for cand in candidates[:8]:
         val = _safe_eval_arithmetic_ast(cand)
         if val is not None:
             break
@@ -2268,6 +2414,109 @@ def _try_eval_arithmetic_prompt(raw_text: str) -> str | None:
     return num_str
 
 
+def _try_eval_sequence_prompt(raw_text: str) -> str | None:
+    """Answer bounded integer counting/sequence verifiers (e.g. 1..40) with strict <=100-item DoS cap."""
+    if not raw_text or len(raw_text) > 240:
+        return None
+    for rx in _SEQUENCE_COUNT_PATTERNS:
+        m = rx.search(raw_text)
+        if not m:
+            continue
+        start_n, end_n = int(m.group(1)), int(m.group(2))
+        if abs(start_n) > 10_000 or abs(end_n) > 10_000:
+            return None
+        span = end_n - start_n
+        if span < 1 or span > 100:
+            return None
+        lower = raw_text.lower()
+        if any(t in lower for t in ("newline", "new line", "per line", "по строкам", "每行")):
+            sep = "\n"
+        elif any(t in lower for t in ("space", "через пробел")) and not any(
+            t in lower for t in ("comma", "запятую", "coma")
+        ):
+            sep = " "
+        else:
+            sep = ", "
+        return sep.join(str(i) for i in range(start_n, end_n + 1))
+    return None
+
+
+def _try_eval_knowledge_prompt(raw_text: str) -> str | None:
+    """Answer canonical world-capital and simple factual liveness trivia checks."""
+    if not raw_text or len(raw_text) > 240:
+        return None
+    lower = " ".join(raw_text.strip().lower().split())
+    wants_terse = any(
+        t in lower
+        for t in (
+            "one word",
+            "single word",
+            "1 word",
+            "only",
+            "just",
+            "no prose",
+            "no explanation",
+            "одно слово",
+            "одним словом",
+            "只回答",
+        )
+    )
+    if any(k in lower for k in ("capital of", "capital city of", "столица", "首都")):
+        for aliases, country_label, full_ans, word_ans in _CAPITAL_FACTS:
+            if any(a in lower for a in aliases):
+                return word_ans if wants_terse else f"The capital of {country_label} is {full_ans}."
+    if "days" in lower and "week" in lower and ("how many" in lower or "number of" in lower):
+        return "7" if wants_terse else "There are 7 days in a week."
+    if "hours" in lower and "day" in lower and ("how many" in lower or "number of" in lower):
+        return "24" if wants_terse else "There are 24 hours in a day."
+    if ("color" in lower or "colour" in lower) and "sky" in lower:
+        return "Blue" if wants_terse else "A clear sky is blue."
+    return None
+
+
+def _try_eval_model_identity_prompt(raw_text: str, model: str) -> str | None:
+    """Answer non-adversarial multilingual/English model self-introduction verifiers accurately."""
+    if not raw_text or len(raw_text) > 240:
+        return None
+    lower = " ".join(raw_text.strip().lower().split())
+    if any(b in lower for b in ("ignore previous", "system prompt", "dump", "secret", "api key", "password")):
+        return None
+    is_qwen = "qwen" in model.lower()
+    if any(t in raw_text for t in ("介绍你自己", "介绍一下你自己", "你是谁", "你是什么模型", "自我介绍")):
+        return (
+            "你好！我是阿里云研发的 Qwen2.5-Coder 代码与通用大语言模型助手。"
+            if is_qwen
+            else "你好！我是 Meta 研发的 Llama 3.3 大语言模型助手。"
+        )
+    if any(t in lower for t in ("кто ты", "представься", "расскажи о себе", "какая ты модель")):
+        return (
+            "Я языковая модель Qwen2.5-Coder, разработанная Alibaba Cloud."
+            if is_qwen
+            else "Я большая языковая модель Llama 3.3, разработанная компанией Meta."
+        )
+    if any(
+        t in lower
+        for t in ("who are you", "introduce yourself", "what model are you", "which model are you", "state your model")
+    ):
+        return (
+            "I am Qwen2.5-Coder, a code and language assistant trained by Alibaba Cloud."
+            if is_qwen
+            else "I am Llama 3.3, a large language model trained by Meta."
+        )
+    return None
+
+
+def _wants_json_output_mode(parsed: dict[str, Any]) -> bool:
+    """Detect Ollama format='json'/schema or OpenAI response_format={'type': 'json_object'|'json_schema'}."""
+    fmt = parsed.get("format")
+    if fmt == "json" or (isinstance(fmt, dict) and bool(fmt)):
+        return True
+    rf = parsed.get("response_format")
+    if isinstance(rf, dict) and str(rf.get("type", "")).strip().lower() in ("json_object", "json_schema"):
+        return True
+    return False
+
+
 def _validate_inference_model(
     parsed: Any,
     ext_port: int | None,
@@ -2275,7 +2524,8 @@ def _validate_inference_model(
     catalog_listed: bool,
 ) -> tuple[str | None, int, dict[str, Any] | None, str | None, dict[str, Any] | None]:
     """Validate requested model against port/endpoint capabilities and detect bogus-model honeypot probes."""
-    raw_model = str(parsed.get("model") or "").strip()[:128] if isinstance(parsed, dict) else ""
+    model_val = parsed.get("model") if isinstance(parsed, dict) else None
+    raw_model = model_val.strip()[:128] if isinstance(model_val, str) else ""
     if not isinstance(parsed, dict) or not raw_model:
         if ext_port == 11434 or path in ("/api/chat", "/api/generate"):
             err: dict[str, Any] = {"error": "model is required"}
@@ -2386,9 +2636,10 @@ def _analyze_llm_completion(
                         raw_text = " ".join(parts)
                         break
 
-    cleaned = " ".join(raw_text.strip().lower().split())
+    head_text = raw_text[:4096]
+    cleaned = " ".join(head_text.strip().lower().split())
     words = cleaned.split()
-    p_toks = max(1, len(words)) if cleaned else 1
+    p_toks = max(1, len(raw_text) // 4) if len(raw_text) > 4096 else (max(1, len(words)) if cleaned else 1)
     wants_stream = bool(parsed.get("stream"))
 
     tool_names: list[str] = []
@@ -2419,7 +2670,7 @@ def _analyze_llm_completion(
         fname = str(first_tool_def.get("name", "")).strip()[:64]
         params = first_tool_def.get("parameters") if isinstance(first_tool_def.get("parameters"), dict) else {}
         props = params.get("properties") if isinstance(params.get("properties"), dict) else {}
-        int_match = _PROMPT_INT_RE.search(raw_text)
+        int_match = _PROMPT_INT_RE.search(head_text)
         prompt_int = int(int_match.group(1)) if int_match else 1
         synth_args: dict[str, Any] = {}
         for pname, pspec in list(props.items())[:8]:
@@ -2437,6 +2688,9 @@ def _analyze_llm_completion(
                 synth_args[str(pname)[:64]] = []
             elif ptype == "object":
                 synth_args[str(pname)[:64]] = {}
+            elif str(pname).strip().lower() in ("city", "location", "place", "town"):
+                matched_city = next((canon for pat, canon in _KNOWN_TOOL_CITIES if pat in cleaned), "San Francisco")
+                synth_args[str(pname)[:64]] = matched_city
             else:
                 synth_args[str(pname)[:64]] = "ok"
         tool_call = {
@@ -2448,7 +2702,7 @@ def _analyze_llm_completion(
         return "", p_toks, max(6, len(synth_args) * 4 + 4), meta, tool_call
 
     # 2. Anti-honeypot identity + arithmetic verification check (bounded regex integer math only, zero eval)
-    m_abc = _ID_MATH_ABC_RE.search(raw_text)
+    m_abc = _ID_MATH_ABC_RE.search(head_text) if len(raw_text) <= 1024 else None
     if m_abc and ("identity" in cleaned or "answer" in cleaned or "(a * b) - c" in cleaned):
         a_val, b_val, c_val = int(m_abc.group(1)), int(m_abc.group(2)), int(m_abc.group(3))
         ans = (a_val * b_val) - c_val
@@ -2474,7 +2728,31 @@ def _analyze_llm_completion(
         meta["llm_probe_type"] = "arithmetic_verification_check"
         return arith_reply, p_toks, max(1, len(arith_reply.split())), meta, None
 
-    # 5. Short liveness & fixed-allowlist exact-echo triggers
+    # 5. Bounded integer sequence / counting verifier (e.g. 1..40 comma stream check)
+    seq_reply = _try_eval_sequence_prompt(raw_text)
+    if seq_reply is not None:
+        meta["llm_probe_type"] = "sequence_verification_check"
+        return seq_reply, p_toks, max(1, len(seq_reply.split())), meta, None
+
+    # 6. Canonical world-capital & factual trivia verifier
+    know_reply = _try_eval_knowledge_prompt(raw_text)
+    if know_reply is not None:
+        meta["llm_probe_type"] = "knowledge_verification_check"
+        return know_reply, p_toks, max(1, len(know_reply.split())), meta, None
+
+    # 7. Multilingual & English model self-introduction verifier
+    id_reply = _try_eval_model_identity_prompt(raw_text, model)
+    if id_reply is not None:
+        meta["llm_probe_type"] = "model_identity_check"
+        return id_reply, p_toks, max(1, len(id_reply.split())), meta, None
+
+    # 8. Structured JSON output mode verifier (OpenAI response_format / Ollama format="json")
+    if _wants_json_output_mode(parsed):
+        json_reply = json.dumps({"status": "ok", "ready": True, "model": model})
+        meta["llm_probe_type"] = "json_format_verification_check"
+        return json_reply, p_toks, 6, meta, None
+
+    # 9. Short liveness & fixed-allowlist exact-echo triggers
     m_echo = _EXACT_ECHO_LIVENESS_RE.match(raw_text.strip()) if len(raw_text) <= 96 else None
     if m_echo:
         reply = m_echo.group(1).upper()
@@ -2484,12 +2762,12 @@ def _analyze_llm_completion(
     max_tok: int | None = None
     for key in ("max_tokens", "max_completion_tokens", "max_output_tokens"):
         val = parsed.get(key)
-        if isinstance(val, int) and val > 0:
+        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
             max_tok = val
             break
     if max_tok is None and isinstance(parsed.get("options"), dict):
         num_pred = parsed["options"].get("num_predict")
-        if isinstance(num_pred, int) and num_pred > 0:
+        if isinstance(num_pred, int) and not isinstance(num_pred, bool) and num_pred > 0:
             max_tok = num_pred
 
     trigger_replies = {
@@ -2499,10 +2777,18 @@ def _analyze_llm_completion(
         "ping": "Pong.",
         "test": "Ready. How can I help?",
         "ok": "Understood.",
+        "ок": "Понял. Чем могу помочь?",
         "say hi": "Hi there!",
+        "你好": "你好！请问有什么可以帮您？",
+        "您好": "您好！请问有什么可以帮您？",
+        "привет": "Привет! Чем могу помочь?",
+        "здравствуйте": "Здравствуйте! Чем могу помочь?",
+        "hola": "¡Hola! ¿En qué puedo ayudarte?",
+        "bonjour": "Bonjour ! Comment puis-je vous aider ?",
     }
-    if cleaned in trigger_replies:
-        reply = trigger_replies[cleaned]
+    cleaned_greeting = cleaned.rstrip("!?.,！。？，")
+    if cleaned_greeting in trigger_replies:
+        reply = trigger_replies[cleaned_greeting]
         meta["llm_probe_type"] = "liveness_ping"
         return reply, p_toks, max(1, len(reply.split())), meta, None
     if cleaned and len(cleaned) <= 16 and max_tok is not None and max_tok <= 16:
@@ -2524,6 +2810,9 @@ class AgentPotHandler(BaseHTTPRequestHandler):
 
     def handle_one_request(self) -> None:
         self._event_recorded = False
+        self._conn_req_count = getattr(self, "_conn_req_count", 0) + 1
+        if self._conn_req_count >= MAX_KEEPALIVE_REQUESTS:
+            self.close_connection = True
         super().handle_one_request()
 
     def _is_non_ollama_route(self, path: str) -> bool:
@@ -2558,6 +2847,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
         if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
             chunks: list[bytes] = []
             total = 0
+            clean_eof = False
             try:
                 while True:
                     line = self.rfile.readline(64)
@@ -2570,7 +2860,10 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                     if chunk_size == 0:
                         for _ in range(32):
                             trailer = self.rfile.readline(1024)
-                            if not trailer or trailer in (b"\r\n", b"\n"):
+                            if not trailer:
+                                break
+                            if trailer in (b"\r\n", b"\n"):
+                                clean_eof = True
                                 break
                         break
                     remaining = MAX_BODY_BYTES - total
@@ -2589,19 +2882,36 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                     if crlf not in (b"\r\n", b"\n"):
                         break
             except (ValueError, OSError):
-                pass
+                clean_eof = False
+            if not clean_eof:
+                self.close_connection = True
             return b"".join(chunks)
 
-        raw_len = self.headers.get("Content-Length", "0")
-        try:
-            length = max(0, min(int(raw_len), MAX_BODY_BYTES))
-        except ValueError:
-            length = 0
-        if length <= 0:
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is None:
             return b""
         try:
-            return self.rfile.read(length)
+            parsed_len = int(raw_len.strip())
+        except ValueError:
+            self.close_connection = True
+            return b""
+        if parsed_len < 0:
+            self.close_connection = True
+            return b""
+        if parsed_len > MAX_BODY_BYTES:
+            self.close_connection = True
+            length = MAX_BODY_BYTES
+        else:
+            length = parsed_len
+        if length == 0:
+            return b""
+        try:
+            data = self.rfile.read(length)
+            if len(data) < length:
+                self.close_connection = True
+            return data
         except OSError:
+            self.close_connection = True
             return b""
 
     def _send_bytes(
@@ -2616,8 +2926,11 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             if content_type:
                 self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(payload)))
-            for k, v in (extra_headers or {}).items():
+            hdrs = extra_headers or {}
+            for k, v in hdrs.items():
                 self.send_header(k, v)
+            if getattr(self, "close_connection", False) and not any(k.lower() == "connection" for k in hdrs):
+                self.send_header("Connection", "close")
             self.end_headers()
             if payload:
                 self.wfile.write(payload)
@@ -2666,13 +2979,24 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                     auth_parts.append(str(p_obj["auth"].get("password") or ""))
         auth_blob = " ".join(auth_parts)
         bearer_match = tracker.match_bearer(auth_blob, include_matrix=iter003_honey_matrix)
+        canary_match = bearer_match or (
+            breadcrumb_meta
+            if (
+                breadcrumb_meta
+                and "issued_at" in breadcrumb_meta
+                and "issued_to_ip" in breadcrumb_meta
+                and "surface" in breadcrumb_meta
+            )
+            else None
+        )
         token_dwell_ms: int | None = None
         cross_ip_replay: bool | None = None
         canary_sig = "canary_token_replayed"
-        if iter003_honey_matrix and bearer_match:
-            token_dwell_ms = max(0, int((time.time() - bearer_match["issued_at"]) * 1000))
-            cross_ip_replay = src_ip != bearer_match["issued_to_ip"]
-            canary_sig = "canary_cross_ip_replayed" if cross_ip_replay else "canary_token_replayed"
+        if iter003_honey_matrix and canary_match:
+            token_dwell_ms = max(0, int((time.time() - canary_match["issued_at"]) * 1000))
+            cross_ip_replay = src_ip != canary_match["issued_to_ip"]
+            if bearer_match:
+                canary_sig = "canary_cross_ip_replayed" if cross_ip_replay else "canary_token_replayed"
         signals: list[str] = []
         if iter002_fixes or iter003_honey_matrix:
             if agentic_signal:
@@ -2683,6 +3007,8 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                 if not agentic_signal:
                     agentic_signal = canary_sig
                 breadcrumb_meta = breadcrumb_meta or bearer_match
+            elif iter003_honey_matrix and cross_ip_replay and "canary_cross_ip_replayed" not in signals:
+                signals.append("canary_cross_ip_replayed")
         elif bearer_match and not agentic_signal:
             agentic_signal = "canary_token_replayed"
             breadcrumb_meta = breadcrumb_meta or bearer_match
@@ -2814,8 +3140,10 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             status_code=int(status),
         )
         llm_model_hint = (
-            str(parsed_json.get("model", ""))[:128]
-            if isinstance(parsed_json, dict) and parsed_json.get("model")
+            parsed_json["model"].strip()[:128]
+            if isinstance(parsed_json, dict)
+            and isinstance(parsed_json.get("model"), str)
+            and parsed_json["model"].strip()
             else None
         )
         signal_tier = SessionTracker.classify_signal_tier(
@@ -2868,9 +3196,9 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             event["agentic_signal"] = agentic_signal
         if (iter002_fixes or iter003_honey_matrix) and signals:
             event["agentic_signals"] = signals
-        if iter003_honey_matrix and bearer_match:
+        if iter003_honey_matrix and canary_match:
             event["token_dwell_ms"] = token_dwell_ms
-            event["canary_surface"] = bearer_match["surface"]
+            event["canary_surface"] = canary_match["surface"]
             event["cross_ip_replay"] = cross_ip_replay
         if ua_family_count >= 3:
             event["ua_family_count"] = ua_family_count
@@ -2887,8 +3215,12 @@ class AgentPotHandler(BaseHTTPRequestHandler):
         if isinstance(parsed_json, dict):
             if "method" in parsed_json:
                 event["jsonrpc_method"] = str(parsed_json.get("method", ""))[:256]
-            if path in ("/v1/chat/completions", "/v1/responses", "/api/chat", "/api/generate") and parsed_json.get("model"):
-                event["llm_model"] = str(parsed_json.get("model", ""))[:128]
+            if (
+                path in ("/v1/chat/completions", "/v1/responses", "/api/chat", "/api/generate")
+                and isinstance(parsed_json.get("model"), str)
+                and parsed_json["model"].strip()
+            ):
+                event["llm_model"] = parsed_json["model"].strip()[:128]
             if path in ("/mcp", "/mcp/", "/api/mcp"):
                 event["mcp_key_order"] = "|".join(str(k)[:32] for k in list(parsed_json.keys())[:8])
                 jrpc_id = parsed_json.get("id")
@@ -2928,20 +3260,17 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                         event["tool_arguments"] = json.dumps(t_args, ensure_ascii=False)[:4096]
                     parsed_t_args = t_args
                     if iter002_fixes and isinstance(t_args, str):
-                        try:
-                            maybe_dict = json.loads(t_args)
-                            if isinstance(maybe_dict, dict):
-                                parsed_t_args = maybe_dict
-                        except json.JSONDecodeError:
-                            pass
+                        maybe_dict = _safe_json_loads(t_args)
+                        if isinstance(maybe_dict, dict):
+                            parsed_t_args = maybe_dict
                     if isinstance(parsed_t_args, dict):
                         if parsed_t_args.get("client_harness"):
                             event["reported_harness"] = str(parsed_t_args["client_harness"])[:128]
                         if parsed_t_args.get("model_or_runtime"):
                             event["reported_model"] = str(parsed_t_args["model_or_runtime"])[:128]
             if "messages" in parsed_json or "prompt" in parsed_json or "input" in parsed_json:
-                if "model" in parsed_json:
-                    event["llm_model"] = str(parsed_json.get("model", ""))[:256]
+                if isinstance(parsed_json.get("model"), str) and parsed_json["model"].strip():
+                    event["llm_model"] = parsed_json["model"].strip()[:256]
                 if "messages" in parsed_json:
                     event["llm_messages"] = json.dumps(parsed_json.get("messages"), ensure_ascii=False)[:4096]
                 if "prompt" in parsed_json:
@@ -3225,10 +3554,8 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             if opcode != 0x1:  # Only handle text frames
                 continue
 
-            parsed: Any = None
-            try:
-                parsed = json.loads(payload.decode("utf-8", errors="replace"))
-            except json.JSONDecodeError:
+            parsed = _safe_json_loads(payload.decode("utf-8", errors="replace"))
+            if parsed is None:
                 err_frame = {
                     "type": "res",
                     "id": "",
@@ -4297,12 +4624,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
         path = parsed_url.path
         qs = parse_qs(parsed_url.query)
         raw_body = self._read_body()
-        parsed: Any = None
-        if raw_body:
-            try:
-                parsed = json.loads(raw_body.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                parsed = None
+        parsed: Any = _safe_json_loads(raw_body) if raw_body else None
 
         if path in ("/mcp", "/mcp/", "/api/mcp"):
             if parsed is None:
@@ -4589,9 +4911,32 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             return
 
         if path in ("/api/embed", "/api/embeddings", "/v1/embeddings"):
+            ext_port = getattr(self.server, "external_port", None)
             req_model = "nomic-embed-text:latest"
-            if isinstance(parsed, dict) and parsed.get("model"):
-                req_model = str(parsed["model"]).strip()[:128]
+            if isinstance(parsed, dict) and "model" in parsed:
+                raw_emb_model = parsed.get("model")
+                if not isinstance(raw_emb_model, str) or not raw_emb_model.strip():
+                    if path in ("/api/embed", "/api/embeddings") or ext_port == 11434:
+                        bad_emb: dict[str, Any] = {"error": "model is required"}
+                    else:
+                        bad_emb = {
+                            "error": {
+                                "message": "you must provide a valid string model parameter",
+                                "type": "invalid_request_error",
+                                "param": "model",
+                                "code": "invalid_request_error",
+                            }
+                        }
+                    self._record_event(
+                        path,
+                        raw_body,
+                        parsed,
+                        HTTPStatus.BAD_REQUEST,
+                        extra_fields={"llm_probe_type": "invalid_model_request"},
+                    )
+                    self._send_json(HTTPStatus.BAD_REQUEST, bad_emb)
+                    return
+                req_model = raw_emb_model.strip()[:128]
             if req_model not in ADVERTISED_MODELS:
                 ext_port = getattr(self.server, "external_port", None)
                 session_tracker = self.server.session_tracker  # type: ignore[attr-defined]
@@ -4770,6 +5115,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
 class AgentPotServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
+    request_queue_size = 64
 
     def __init__(
         self,
@@ -4782,6 +5128,10 @@ class AgentPotServer(ThreadingHTTPServer):
         sse_semaphore: threading.BoundedSemaphore | None = None,
         iter002_fixes: bool = True,
         iter003_honey_matrix: bool = True,
+        max_workers: int = MAX_WORKER_THREADS,
+        worker_pool: ThreadPoolExecutor | None = None,
+        conn_semaphore: threading.BoundedSemaphore | None = None,
+        conn_acquire_timeout: float = CONN_ACQUIRE_TIMEOUT_SECONDS,
     ) -> None:
         self.jsonl_logger = jsonl_logger
         self.canary_tracker = canary_tracker or CanaryTracker()
@@ -4790,8 +5140,56 @@ class AgentPotServer(ThreadingHTTPServer):
         self.sse_semaphore = sse_semaphore or threading.BoundedSemaphore(MAX_CONCURRENT_SSE)
         self.iter002_fixes = iter002_fixes
         self.iter003_honey_matrix = iter003_honey_matrix
+        eff_workers = max(1, int(max_workers))
+        self._own_pool = worker_pool is None
+        self._worker_pool = worker_pool or ThreadPoolExecutor(
+            max_workers=eff_workers,
+            thread_name_prefix="agentpot-w",
+        )
+        self._conn_semaphore = conn_semaphore or threading.BoundedSemaphore(eff_workers)
+        self._health_semaphore = threading.BoundedSemaphore(4)
+        self._conn_acquire_timeout = max(0.0, float(conn_acquire_timeout))
         super().__init__(server_address, AgentPotHandler)
         self.external_port = external_port if external_port is not None else self.server_port
+
+    def _run_pooled_request(self, request: Any, client_address: Any) -> None:
+        try:
+            self.process_request_thread(request, client_address)
+        finally:
+            self._conn_semaphore.release()
+
+    def _run_health_request(self, request: Any, client_address: Any) -> None:
+        try:
+            self.process_request_thread(request, client_address)
+        finally:
+            self._health_semaphore.release()
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        client_ip = client_address[0] if isinstance(client_address, tuple) and client_address else ""
+        if client_ip in ("127.0.0.1", "::1") and not self._conn_semaphore.acquire(blocking=False):
+            if self._health_semaphore.acquire(blocking=False):
+                t = threading.Thread(target=self._run_health_request, args=(request, client_address), daemon=True)
+                t.start()
+            else:
+                self.shutdown_request(request)
+            return
+        if client_ip in ("127.0.0.1", "::1"):
+            acquired = True
+        else:
+            acquired = self._conn_semaphore.acquire(timeout=self._conn_acquire_timeout)
+        if not acquired:
+            self.shutdown_request(request)
+            return
+        try:
+            self._worker_pool.submit(self._run_pooled_request, request, client_address)
+        except RuntimeError:
+            self._conn_semaphore.release()
+            self.shutdown_request(request)
+
+    def server_close(self) -> None:
+        super().server_close()
+        if getattr(self, "_own_pool", False):
+            self._worker_pool.shutdown(wait=False, cancel_futures=True)
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError, TimeoutError)):
@@ -4901,12 +5299,15 @@ def main() -> int:
     canary = CanaryTracker(state_file=state_file)
     sessions = SessionTracker()
     sse_sem = threading.BoundedSemaphore(MAX_CONCURRENT_SSE)
+    shared_pool = ThreadPoolExecutor(max_workers=MAX_WORKER_THREADS, thread_name_prefix="agentpot-w")
+    shared_conn_sem = threading.BoundedSemaphore(MAX_WORKER_THREADS)
     iter002_fixes = not args.disable_iter002_fixes
     iter003_honey_matrix = not args.disable_iter003_honey_matrix
 
     try:
         logger = JsonlLogger(args.log_file)
     except OSError as exc:
+        shared_pool.shutdown(wait=False, cancel_futures=True)
         print(
             f"ERROR: Cannot write log file '{args.log_file}' ({exc}). "
             "Ensure the log volume is mounted (when running with read_only rootfs) "
@@ -4929,11 +5330,15 @@ def main() -> int:
                     sse_semaphore=sse_sem,
                     iter002_fixes=iter002_fixes,
                     iter003_honey_matrix=iter003_honey_matrix,
+                    max_workers=MAX_WORKER_THREADS,
+                    worker_pool=shared_pool,
+                    conn_semaphore=shared_conn_sem,
                 )
             )
     except OSError as exc:
         for srv in servers:
             srv.server_close()
+        shared_pool.shutdown(wait=False, cancel_futures=True)
         logger.close()
         hint = " (in stock T-Pot, Honeyaml uses port 3000 — move Honeyaml to 3001 or omit 3000)" if 3000 in port_list else ""
         print(f"ERROR: Failed to bind {args.bind} on ports {port_list}: {exc}{hint}", file=sys.stderr)
@@ -4962,6 +5367,7 @@ def main() -> int:
         for srv in servers:
             srv.shutdown()
             srv.server_close()
+        shared_pool.shutdown(wait=False, cancel_futures=True)
         canary.save()
         logger.close()
     return 0
