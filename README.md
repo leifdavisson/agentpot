@@ -47,7 +47,7 @@ curl -s -X POST http://127.0.0.1:3000/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":"smoke-test","version":"0.1.0"}}}'
 ```
 
-Run the `71`-test automated unit suite:
+Run the `72`-test automated unit suite:
 
 ```bash
 python3 -m unittest discover -s docker/agentpot/dist -v

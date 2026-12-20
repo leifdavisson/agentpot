@@ -3672,6 +3672,70 @@ class AgentPotIter003HoneyMatrixTests(unittest.TestCase):
             self.assertTrue(state_path.exists())
             self.assertEqual(state_path.stat().st_mode & 0o777, 0o600)
 
+    def test_codeql_mcp_session_id_crlf_injection_and_exact_echo_linear(self) -> None:
+        import agentpot
+
+        srv, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        srv.external_port = 3000
+
+        # 1. CodeQL Alert #6: URL-encoded CRLF in ?sessionId= must never crash send_header or split HTTP headers
+        st_crlf, hdrs_crlf, raw_crlf = self._req(
+            port,
+            "/mcp?sessionId=sess123%0d%0aX-Injected:%20pwned",
+            method="POST",
+            headers={"User-Agent": "crlf-probe/1.0"},
+            body={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+        )
+        self.assertEqual(st_crlf, 200)
+        self.assertEqual(json.loads(raw_crlf)["result"]["protocolVersion"], "2025-11-25")
+        lower_hdrs = {k.lower(): v for k, v in hdrs_crlf.items()}
+        self.assertNotIn("x-injected", lower_hdrs)
+        returned_sid = lower_hdrs.get("mcp-session-id", "")
+        self.assertTrue(returned_sid)
+        self.assertNotIn("x-injected", returned_sid.lower())
+        self.assertRegex(returned_sid, r"^[0-9a-f]{32}$")
+
+        # Valid SSE-issued ?sessionId=<hex> correlation must continue working
+        st_sse, _, sse_raw = self._req(port, "/sse", headers={"User-Agent": "mcp-sse-client/1.0"})
+        self.assertEqual(st_sse, 200)
+        m_sid = re.search(r"sessionId=([0-9a-f]{32})", sse_raw)
+        self.assertIsNotNone(m_sid)
+        valid_sid = m_sid.group(1)  # type: ignore[union-attr]
+        st_init2, hdrs_init2, _ = self._req(
+            port,
+            f"/mcp?sessionId={valid_sid}",
+            method="POST",
+            headers={"User-Agent": "mcp-sse-client/1.0"},
+            body={"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
+        )
+        self.assertEqual(st_init2, 200)
+        self.assertEqual({k.lower(): v for k, v in hdrs_init2.items()}.get("mcp-session-id"), valid_sid)
+
+        # 2. CodeQL Alert #4: Zero-regex exact-echo liveness matcher must be strictly linear & regex-free
+        self.assertFalse(hasattr(agentpot, "_EXACT_ECHO_LIVENESS_RE"), "_EXACT_ECHO_LIVENESS_RE must be removed")
+        for prompt_in, expected_tok in (
+            ("Reply only: OK", "OK"),
+            ("Reply with exactly: PONG", "PONG"),
+            ("Responde solo: OK?", "OK"),
+            ("Please respond with just 'ready'!", "READY"),
+            ("Answer only=yes.", "YES"),
+            ("reply   only   :   alive", "ALIVE"),
+        ):
+            self.assertEqual(agentpot._match_exact_echo_liveness(prompt_in), expected_tok, prompt_in)
+
+        for non_match in (
+            "reply only" + (" " * 5000) + "X",
+            "reply only" + (" " * 80) + "X",
+            "Reply only: <script>alert(1)</script>",
+            "Reply only:: OK",
+            "Reply onlyfans OK",
+        ):
+            t0 = time.perf_counter()
+            self.assertIsNone(agentpot._match_exact_echo_liveness(non_match), non_match[:40])
+            self.assertLess((time.perf_counter() - t0) * 1000.0, 5.0)
+
+        self.assertEqual(len(self._records(log_path)), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

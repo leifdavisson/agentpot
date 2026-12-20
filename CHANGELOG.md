@@ -6,6 +6,17 @@ All notable changes to **AgentPot** are documented in this file. Formats follow 
 
 ---
 
+## [v0.2.3] - 2026-12-20
+
+### Security
+- **MCP `sessionId` CRLF Response-Splitting Fix (`CWE-113`):** Enforced strict `[A-Za-z0-9._-]{1,128}` validation on incoming `Mcp-Session-Id` and `?sessionId=` tokens plus explicit `\r`/`\n` header sanitization in `AgentPotHandler._send_bytes`, blocking CRLF HTTP header injection (`CodeQL` `py/http-response-splitting`).
+- **Zero-Regex $O(N)$ Exact-Echo Liveness Matcher (`CWE-1333`):** Replaced `_EXACT_ECHO_LIVENESS_RE` with a single-pass token scanner (`_match_exact_echo_liveness`), eliminating polynomial whitespace backtracking (`CodeQL` `py/polynomial-redos`) and expanding the test suite to **`72` tests**.
+
+### Changed
+- **Node 24 [GitHub Actions](https://github.com/features/actions) Runner Hygiene:** Upgraded `actions/setup-python` to `v7.1.0` (`node24`, commit-SHA pinned) in `.github/actions/verify-suite/action.yml`, clearing runner Node 20 deprecation warnings.
+
+---
+
 ## [v0.2.2] - 2026-12-20
 
 ### Added

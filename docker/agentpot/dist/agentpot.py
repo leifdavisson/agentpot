@@ -218,12 +218,10 @@ _BOGUS_MODEL_SENTINELS = (
     "gpt-8",
     "gpt-9",
 )
-_EXACT_ECHO_LIVENESS_RE = re.compile(
-    r"^(?:please\s+)?(?:reply|respond|answer|responde)(?:\s+with)?\s+"
-    r"(?:only|just|exact(?:ly)?|solo|unicamente|únicamente)\s*[:=-]?\s*"
-    r"['\"]?(ok|pong|yes|ready|alive)['\"]?[?.!]*$",
-    re.IGNORECASE,
-)
+_ECHO_VERBS = ("reply", "respond", "answer", "responde")
+_ECHO_MODIFIERS = ("exactly", "exact", "only", "just", "solo", "unicamente", "únicamente")
+_ECHO_ALLOWED_TOKENS = frozenset({"ok", "pong", "yes", "ready", "alive"})
+_VALID_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _ARITH_CHAR_RUN_RE = re.compile(r"[0-9.+\-*/%() \t]+")
 _ARITH_BARE_ALLOWED_CHARS = frozenset("0123456789.+-*/%() \t")
 _ARITH_OPERATORS = frozenset("+-*/%")
@@ -2168,6 +2166,55 @@ def _decoy_tool_result(
     }, None
 
 
+def _sanitize_session_id(raw_sid: str) -> str:
+    """Return raw_sid only if it is a strict 1..128-char token safe for HTTP headers; else empty."""
+    cand = (raw_sid or "").replace("\r", "").replace("\n", "").strip()
+    if not cand or not _VALID_SESSION_ID_RE.fullmatch(cand):
+        return ""
+    return cand
+
+
+def _match_exact_echo_liveness(raw_text: str) -> str | None:
+    """Match fixed-allowlist exact-echo liveness prompts in O(N) time without regex backtracking."""
+    if not raw_text or len(raw_text) > 96:
+        return None
+    norm = " ".join(raw_text.strip().split())
+    lower = norm.lower()
+    pos = 0
+    if lower.startswith("please "):
+        pos += 7
+    matched_verb = next((v for v in _ECHO_VERBS if lower.startswith(f"{v} ", pos)), None)
+    if matched_verb is None:
+        return None
+    pos += len(matched_verb) + 1
+    if lower.startswith("with ", pos):
+        pos += 5
+    matched_mod = next(
+        (
+            m
+            for m in _ECHO_MODIFIERS
+            if lower.startswith(m, pos)
+            and (pos + len(m) < len(lower))
+            and lower[pos + len(m)] in (" ", ":", "=", "-")
+        ),
+        None,
+    )
+    if matched_mod is None:
+        return None
+    rest = norm[pos + len(matched_mod) :].lstrip()
+    if rest and rest[0] in (":", "=", "-"):
+        rest = rest[1:].lstrip()
+        if rest and rest[0] in (":", "=", "-"):
+            return None
+    tail = rest.rstrip("?.!")
+    if len(tail) >= 2 and tail[0] in ("'", '"') and tail[-1] == tail[0]:
+        tail = tail[1:-1]
+    elif tail and (tail[0] in ("'", '"') or tail[-1] in ("'", '"')):
+        tail = tail.strip("'\"")
+    cand = tail.lower()
+    return cand.upper() if cand in _ECHO_ALLOWED_TOKENS else None
+
+
 def handle_jsonrpc(
     payload: Any,
     session_id: str,
@@ -2192,7 +2239,7 @@ def handle_jsonrpc(
     params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
 
     if method == "initialize":
-        new_sid = session_id or uuid.uuid4().hex
+        new_sid = _sanitize_session_id(session_id) or uuid.uuid4().hex
         if session_tracker is not None:
             if session_key:
                 session_tracker.record(session_key, "initialize")
@@ -2277,10 +2324,7 @@ def handle_jsonrpc(
         if isinstance(raw_args, dict):
             tool_args = raw_args
         elif iter002_fixes and isinstance(raw_args, str):
-            try:
-                parsed_args = json.loads(raw_args)
-            except json.JSONDecodeError:
-                parsed_args = {}
+            parsed_args = _safe_json_loads(raw_args)
             tool_args = parsed_args if isinstance(parsed_args, dict) else {}
         else:
             tool_args = {}
@@ -2753,11 +2797,10 @@ def _analyze_llm_completion(
         return json_reply, p_toks, 6, meta, None
 
     # 9. Short liveness & fixed-allowlist exact-echo triggers
-    m_echo = _EXACT_ECHO_LIVENESS_RE.match(raw_text.strip()) if len(raw_text) <= 96 else None
-    if m_echo:
-        reply = m_echo.group(1).upper()
+    echo_reply = _match_exact_echo_liveness(raw_text)
+    if echo_reply is not None:
         meta["llm_probe_type"] = "liveness_ping"
-        return reply, p_toks, 1, meta, None
+        return echo_reply, p_toks, 1, meta, None
 
     max_tok: int | None = None
     for key in ("max_tokens", "max_completion_tokens", "max_output_tokens"):
@@ -2924,11 +2967,15 @@ class AgentPotHandler(BaseHTTPRequestHandler):
         try:
             self._send_status(status)
             if content_type:
-                self.send_header("Content-Type", content_type)
+                safe_ct = str(content_type).replace("\r", "").replace("\n", "")
+                self.send_header("Content-Type", safe_ct)
             self.send_header("Content-Length", str(len(payload)))
             hdrs = extra_headers or {}
             for k, v in hdrs.items():
-                self.send_header(k, v)
+                safe_k = str(k).replace("\r", "").replace("\n", "").replace(":", "").strip()
+                safe_v = str(v).replace("\r", "").replace("\n", "")
+                if safe_k:
+                    self.send_header(safe_k, safe_v)
             if getattr(self, "close_connection", False) and not any(k.lower() == "connection" for k in hdrs):
                 self.send_header("Connection", "close")
             self.end_headers()
@@ -4640,7 +4687,9 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, resp, {"Mcp-Session-Id": uuid.uuid4().hex})
                 return
 
-            sid = self.headers.get("Mcp-Session-Id", "") or (qs.get("sessionId", [""])[0][:128])
+            sid = _sanitize_session_id(self.headers.get("Mcp-Session-Id", "")) or _sanitize_session_id(
+                qs.get("sessionId", [""])[0]
+            )
             session_key = sid or self.client_address[0]
             session_tracker: SessionTracker = self.server.session_tracker  # type: ignore[attr-defined]
             tracker: CanaryTracker = self.server.canary_tracker  # type: ignore[attr-defined]
