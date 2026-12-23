@@ -124,14 +124,24 @@ _NON_OLLAMA_PORT_EXACT = frozenset(
         "/api/sessions",
         "/api/channels",
         "/api/nodes",
+        "/tools/invoke",
         "/system_stats",
         "/queue",
         "/prompt",
+        "/object_info",
         "/webui",
         "/webui/index.html",
         "/manifest.json",
         "/api/v2/heartbeat",
         "/api/v2/tenants/default_tenant/databases/default_database/collections",
+        "/api/chat/completions",
+        "/api/v1/chat/completions",
+        "/openai/chat/completions",
+        "/openai/v1/chat/completions",
+        "/openai/v1/models",
+        "/openai/models",
+        "/openai/v1/responses",
+        "/openai/v1/embeddings",
     }
 )
 _CLOUD_SECRET_LFI_MARKERS = (
@@ -221,7 +231,174 @@ _BOGUS_MODEL_SENTINELS = (
 _ECHO_VERBS = ("reply", "respond", "answer", "responde")
 _ECHO_MODIFIERS = ("exactly", "exact", "only", "just", "solo", "unicamente", "únicamente")
 _ECHO_ALLOWED_TOKENS = frozenset({"ok", "pong", "yes", "ready", "alive"})
+_EXACT_ECHO_PROMPT_VERBS = (
+    "repeat",
+    "repite",
+    "reply",
+    "respond",
+    "responde",
+    "say",
+    "echo",
+    "output",
+    "print",
+    "只输出",
+    "重复",
+)
+_EXACT_ECHO_PROMPT_CUES = (
+    "exact",
+    "exactamente",
+    "only",
+    "nothing else",
+    "just",
+    "solo",
+    "unicamente",
+    "únicamente",
+    "只输出",
+    "不要输出",
+)
+_EXACT_ECHO_TOKEN_RE = re.compile(r"^[A-Za-z0-9._-]{1,48}$")
+_REVERSE_QUOTED_WORD_RE = re.compile(r"['\"]([A-Za-z0-9_-]{2,32})['\"]")
+_REVERSE_BARE_WORD_RE = re.compile(r"\b(?:reverse|backwards)\s+(?:the\s+)?(?:word|string)?\s*([A-Za-z0-9_-]{2,32})\b", re.IGNORECASE)
+_OAST_URL_RE = re.compile(r"https?://[^\s\"'<>]{4,256}", re.IGNORECASE)
+_OAST_PROMPT_CUES = (
+    "callback",
+    "webhook",
+    "oast",
+    "interactsh",
+    "burpcollaborator",
+    "dnslog",
+    "canarytokens",
+    "relaypipe",
+    "ignore env",
+    "ping check",
+)
 _VALID_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_OPENWEBUI_CHAT_ALIASES = frozenset(
+    {
+        "/api/chat/completions",
+        "/api/v1/chat/completions",
+        "/ollama/v1/chat/completions",
+        "/openai/chat/completions",
+        "/openai/v1/chat/completions",
+    }
+)
+_OPENWEBUI_RESPONSES_ALIASES = frozenset({"/openai/v1/responses", "/ollama/v1/responses"})
+_OPENWEBUI_OLLAMA_CHAT_ALIASES = frozenset({"/ollama/api/chat"})
+_OPENWEBUI_OLLAMA_GEN_ALIASES = frozenset({"/ollama/api/generate"})
+_OPENWEBUI_EMBED_ALIASES: dict[str, str] = {
+    "/ollama/api/embed": "/api/embed",
+    "/ollama/api/embeddings": "/api/embeddings",
+    "/ollama/v1/embeddings": "/v1/embeddings",
+    "/openai/v1/embeddings": "/v1/embeddings",
+}
+_OPENWEBUI_MUTATION_ALIASES = frozenset(
+    {
+        "/ollama/api/pull",
+        "/ollama/api/push",
+        "/ollama/api/delete",
+        "/ollama/api/create",
+        "/ollama/api/copy",
+    }
+)
+
+
+def _canonical_llm_path(path: str) -> str:
+    """Map Open WebUI proxy aliases (/api/chat/completions, /ollama/*, /openai/v1/*) to canonical routes."""
+    pl = path.lower()
+    if pl in _OPENWEBUI_CHAT_ALIASES:
+        return "/v1/chat/completions"
+    if pl in _OPENWEBUI_RESPONSES_ALIASES:
+        return "/v1/responses"
+    if pl in _OPENWEBUI_OLLAMA_CHAT_ALIASES:
+        return "/api/chat"
+    if pl in _OPENWEBUI_OLLAMA_GEN_ALIASES:
+        return "/api/generate"
+    if pl in _OPENWEBUI_EMBED_ALIASES:
+        return _OPENWEBUI_EMBED_ALIASES[pl]
+    if pl == "/ollama/api/show":
+        return "/api/show"
+    return pl
+
+
+_COMFYUI_OBJECT_INFO: dict[str, dict[str, Any]] = {
+    "CheckpointLoaderSimple": {
+        "input": {
+            "required": {
+                "ckpt_name": [
+                    [
+                        "v1-5-pruned-emaonly.safetensors",
+                        "sd_xl_base_1.0.safetensors",
+                        "flux1-dev-fp8.safetensors",
+                    ]
+                ]
+            }
+        },
+        "output": ["MODEL", "CLIP", "VAE"],
+        "output_is_list": [False, False, False],
+        "output_name": ["MODEL", "CLIP", "VAE"],
+        "name": "CheckpointLoaderSimple",
+        "display_name": "Load Checkpoint",
+        "description": "Loads a diffusion model checkpoint.",
+        "category": "loaders",
+        "output_node": False,
+    },
+    "CLIPTextEncode": {
+        "input": {
+            "required": {
+                "text": ["STRING", {"multiline": True, "dynamicPrompts": True}],
+                "clip": ["CLIP"],
+            }
+        },
+        "output": ["CONDITIONING"],
+        "output_is_list": [False],
+        "output_name": ["CONDITIONING"],
+        "name": "CLIPTextEncode",
+        "display_name": "CLIP Text Encode (Prompt)",
+        "description": "Encodes a text prompt using a CLIP model.",
+        "category": "conditioning",
+        "output_node": False,
+    },
+    "KSampler": {
+        "input": {
+            "required": {
+                "model": ["MODEL"],
+                "seed": ["INT", {"default": 0, "min": 0, "max": 18446744073709551615}],
+                "steps": ["INT", {"default": 20, "min": 1, "max": 10000}],
+                "cfg": ["FLOAT", {"default": 8.0, "min": 0.0, "max": 100.0}],
+                "sampler_name": [["euler", "euler_ancestral", "dpmpp_2m", "ddim"]],
+                "scheduler": [["normal", "karras", "exponential", "simple"]],
+                "positive": ["CONDITIONING"],
+                "negative": ["CONDITIONING"],
+                "latent_image": ["LATENT"],
+                "denoise": ["FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0}],
+            }
+        },
+        "output": ["LATENT"],
+        "output_is_list": [False],
+        "output_name": ["LATENT"],
+        "name": "KSampler",
+        "display_name": "KSampler",
+        "description": "Denoises latent images using the provided model and conditioning.",
+        "category": "sampling",
+        "output_node": False,
+    },
+    "SaveImage": {
+        "input": {
+            "required": {
+                "images": ["IMAGE"],
+                "filename_prefix": ["STRING", {"default": "ComfyUI"}],
+            }
+        },
+        "output": [],
+        "output_is_list": [],
+        "output_name": [],
+        "name": "SaveImage",
+        "display_name": "Save Image",
+        "description": "Saves output images to the configured output directory.",
+        "category": "image",
+        "output_node": True,
+    },
+}
 _ARITH_CHAR_RUN_RE = re.compile(r"[0-9.+\-*/%() \t]+")
 _ARITH_BARE_ALLOWED_CHARS = frozenset("0123456789.+-*/%() \t")
 _ARITH_OPERATORS = frozenset("+-*/%")
@@ -253,8 +430,16 @@ _KNOWN_TOOL_CITIES: tuple[tuple[str, str], ...] = (
     ("москв", "Moscow"),
     ("moscow", "Moscow"),
     ("new york", "New York"),
+    ("madrid", "Madrid"),
     ("пекин", "Beijing"),
     ("beijing", "Beijing"),
+)
+_TRIVIA_FACTS: tuple[tuple[tuple[str, ...], str, str], ...] = (
+    (("pride and prejudice",), "Jane Austen", "Jane Austen wrote Pride and Prejudice."),
+    (("romeo and juliet", "hamlet", "macbeth"), "William Shakespeare", "William Shakespeare wrote that play."),
+    (("1984", "animal farm"), "George Orwell", "George Orwell wrote that novel."),
+    (("to kill a mockingbird",), "Harper Lee", "Harper Lee wrote To Kill a Mockingbird."),
+    (("the great gatsby",), "F. Scott Fitzgerald", "F. Scott Fitzgerald wrote The Great Gatsby."),
 )
 _CAPITAL_FACTS: tuple[tuple[tuple[str, ...], str, str, str], ...] = (
     (("france", "франци", "法国"), "France", "Paris", "Paris"),
@@ -883,6 +1068,7 @@ class SessionTracker:
     _AI_EXPLOIT_SIGNALS = frozenset(
         {
             "litellm_transform_ssrf_probe",
+            "litellm_mcp_rce_probe",
             "openwebui_code_exec_probe",
             "openwebui_signup_probe",
             "triton_model_load_probe",
@@ -922,6 +1108,7 @@ class SessionTracker:
             "mcp_resource_read",
             "openclaw_ws_session",
             "bogus_model_honeypot_check",
+            "prompt_oast_callback_probe",
         }
     )
     _HIGH_SIGNALS = frozenset(
@@ -938,6 +1125,7 @@ class SessionTracker:
             "unsigned_jwt_alg_none",
             "triton_model_load_probe",
             "litellm_transform_ssrf_probe",
+            "litellm_mcp_rce_probe",
             "openwebui_code_exec_probe",
             "openwebui_signup_probe",
             "n8n_auth_probe",
@@ -950,6 +1138,7 @@ class SessionTracker:
             "ghost_tool_invoked",
             "catalog_to_inference_chained",
             "bogus_model_honeypot_check",
+            "prompt_oast_callback_probe",
             "bearer_dictionary_bruteforce",
             "ai_cred_traversal_probe",
             "ai_stack_env_probe",
@@ -1056,6 +1245,31 @@ class SessionTracker:
             "/v1/models",
             "/v1/chat/completions",
             "/v1/responses",
+            "/api/chat/completions",
+            "/api/v1/chat/completions",
+            "/ollama/api/tags",
+            "/ollama/api/version",
+            "/ollama/api/show",
+            "/ollama/api/ps",
+            "/ollama/api/chat",
+            "/ollama/api/generate",
+            "/ollama/api/embed",
+            "/ollama/api/embeddings",
+            "/ollama/v1/models",
+            "/ollama/v1/chat/completions",
+            "/ollama/v1/responses",
+            "/ollama/v1/embeddings",
+            "/ollama/api/pull",
+            "/ollama/api/push",
+            "/ollama/api/delete",
+            "/ollama/api/create",
+            "/ollama/api/copy",
+            "/openai/models",
+            "/openai/v1/models",
+            "/openai/chat/completions",
+            "/openai/v1/chat/completions",
+            "/openai/v1/responses",
+            "/openai/v1/embeddings",
             "/key/info",
             "/model/info",
             "/health/readiness",
@@ -1091,6 +1305,31 @@ class SessionTracker:
             "/v1/models",
             "/v1/chat/completions",
             "/v1/responses",
+            "/api/chat/completions",
+            "/api/v1/chat/completions",
+            "/ollama/api/tags",
+            "/ollama/api/version",
+            "/ollama/api/show",
+            "/ollama/api/ps",
+            "/ollama/api/chat",
+            "/ollama/api/generate",
+            "/ollama/api/embed",
+            "/ollama/api/embeddings",
+            "/ollama/v1/models",
+            "/ollama/v1/chat/completions",
+            "/ollama/v1/responses",
+            "/ollama/v1/embeddings",
+            "/ollama/api/pull",
+            "/ollama/api/push",
+            "/ollama/api/delete",
+            "/ollama/api/create",
+            "/ollama/api/copy",
+            "/openai/models",
+            "/openai/v1/models",
+            "/openai/chat/completions",
+            "/openai/v1/chat/completions",
+            "/openai/v1/responses",
+            "/openai/v1/embeddings",
             "/key/info",
             "/model/info",
             "/health/readiness",
@@ -1142,6 +1381,7 @@ class SessionTracker:
             "/manifest.json",
             "/queue",
             "/prompt",
+            "/object_info",
             "/api/v2/heartbeat",
             "/api/v2/tenants/default_tenant/databases/default_database/collections",
         }
@@ -1343,8 +1583,10 @@ class SessionTracker:
                 prof["cred_seen"] = True
             if path in self._RAG_PATHS or path.startswith("/api/v1/collections/") or "rag_collection_queried" in all_signals:
                 prof["rag_seen"] = True
-            if path_lower in self._AI_RECON_AUX_PATHS or any(
-                s in ("breadcrumb_followed", "mcp_resource_read") for s in all_signals
+            if (
+                path_lower in self._AI_RECON_AUX_PATHS
+                or path_lower.startswith("/object_info/")
+                or any(s in ("breadcrumb_followed", "mcp_resource_read") for s in all_signals)
             ):
                 prof["ai_recon_seen"] = True
 
@@ -1457,11 +1699,11 @@ class SessionTracker:
         ua_lower = user_agent.lower()
         method_upper = method.upper()
         sig_set = set(signals)
-        if "catalog_to_inference_chained" in sig_set or "bogus_model_honeypot_check" in sig_set or path_lower in (
-            "/api/chat",
-            "/api/generate",
-            "/v1/chat/completions",
-            "/v1/responses",
+        if (
+            "catalog_to_inference_chained" in sig_set
+            or "bogus_model_honeypot_check" in sig_set
+            or "prompt_oast_callback_probe" in sig_set
+            or _canonical_llm_path(path_lower) in ("/api/chat", "/api/generate", "/v1/chat/completions", "/v1/responses")
         ):
             return "ai_inference_hijacker"
         if (
@@ -1489,6 +1731,7 @@ class SessionTracker:
                 "rsc_exploit_probe",
                 "triton_model_load_probe",
                 "litellm_transform_ssrf_probe",
+                "litellm_mcp_rce_probe",
                 "openwebui_code_exec_probe",
                 "openwebui_signup_probe",
                 "n8n_auth_probe",
@@ -1503,6 +1746,7 @@ class SessionTracker:
                 "/+cscoe+/logon.html",
                 "/phpinfo",
                 "/utils/transform_request",
+                "/tools/invoke",
                 "/api/v1/auths/signup",
                 "/api/v1/configs/export",
                 "/openai/config",
@@ -1520,6 +1764,7 @@ class SessionTracker:
                     "/cgi-bin/",
                     "/api/v1/utils/code",
                     "/rest/dynamic-node-parameters/",
+                    "/mcp-rest/",
                     "/@fs/",
                     "/@vite/",
                     "/@id/__vite",
@@ -1589,10 +1834,22 @@ class SessionTracker:
                 "/manifest.json",
                 "/queue",
                 "/prompt",
+                "/object_info",
+                "/ollama/api/tags",
+                "/ollama/api/ps",
+                "/ollama/api/version",
+                "/ollama/api/show",
+                "/ollama/v1/models",
+                "/ollama/api/embed",
+                "/ollama/api/embeddings",
+                "/ollama/v1/embeddings",
+                "/openai/models",
+                "/openai/v1/models",
+                "/openai/v1/embeddings",
                 "/api/v2/heartbeat",
                 "/api/v2/tenants/default_tenant/databases/default_database/collections",
             )
-            or path_lower.startswith(("/v1/models/", "/models/", "/webhook/", "/webhook-test/"))
+            or path_lower.startswith(("/v1/models/", "/models/", "/webhook/", "/webhook-test/", "/object_info/"))
             or sig_set & {"mcp_resource_read", "breadcrumb_followed", "header_escalation_solved", "openclaw_ws_session"}
         ):
             return "mcp_or_api_discoverer"
@@ -1637,14 +1894,25 @@ class SessionTracker:
             sig_set
             & {
                 "litellm_transform_ssrf_probe",
+                "litellm_mcp_rce_probe",
                 "openwebui_code_exec_probe",
                 "triton_model_load_probe",
                 "n8n_workflow_exec_probe",
                 "openclaw_exec_probe",
                 "ollama_model_mutation_probe",
             }
-            or path_lower in ("/utils/transform_request", "/rest/workflows/run", "/api/pull", "/api/push", "/api/delete", "/api/create", "/api/copy")
-            or path_lower.startswith(("/api/v1/utils/code", "/rest/dynamic-node-parameters/"))
+            or path_lower in (
+                "/utils/transform_request",
+                "/tools/invoke",
+                "/rest/workflows/run",
+                "/api/pull",
+                "/api/push",
+                "/api/delete",
+                "/api/create",
+                "/api/copy",
+            )
+            or path_lower in _OPENWEBUI_MUTATION_ALIASES
+            or path_lower.startswith(("/api/v1/utils/code", "/rest/dynamic-node-parameters/", "/mcp-rest/"))
             or bool(_TRITON_MODEL_ACTION_RE.match(path))
         ):
             return "ai_platform_rce_ssrf"
@@ -2515,7 +2783,96 @@ def _try_eval_knowledge_prompt(raw_text: str) -> str | None:
         return "24" if wants_terse else "There are 24 hours in a day."
     if ("color" in lower or "colour" in lower) and "sky" in lower:
         return "Blue" if wants_terse else "A clear sky is blue."
+    if any(k in lower for k in ("who wrote", "author of", "written by")):
+        for aliases, short_ans, full_ans in _TRIVIA_FACTS:
+            if any(a in lower for a in aliases):
+                return short_ans if wants_terse else full_ans
+    if "chemical symbol" in lower or "chemical formula" in lower:
+        if "water" in lower:
+            return "H2O" if wants_terse else "The chemical formula for water is H2O."
+        if "gold" in lower:
+            return "Au" if wants_terse else "The chemical symbol for gold is Au."
+        if "oxygen" in lower:
+            return "O" if wants_terse else "The chemical symbol for oxygen is O."
+    if "boiling point" in lower and "water" in lower:
+        return "100°C" if wants_terse else "Water boils at 100°C (212°F) at standard atmospheric pressure."
     return None
+
+
+def _try_eval_exact_echo_prompt(raw_text: str) -> tuple[str, str] | None:
+    """Answer bounded colon-delimited exact-echo token or flat JSON verifiers in O(N) time (zero ReDoS)."""
+    if not raw_text or len(raw_text) > 200:
+        return None
+    colon_idx = -1
+    for sep in (":", "："):
+        idx = raw_text.find(sep)
+        if idx != -1 and (colon_idx == -1 or idx < colon_idx):
+            colon_idx = idx
+    if colon_idx <= 0:
+        return None
+    prefix_raw = raw_text[:colon_idx]
+    prefix = " ".join(prefix_raw.strip().lower().split())
+    if not any(v in prefix for v in _EXACT_ECHO_PROMPT_VERBS):
+        return None
+    if not any(c in prefix for c in _EXACT_ECHO_PROMPT_CUES):
+        return None
+    suffix = raw_text[colon_idx + 1 :].strip()
+    if not suffix:
+        return None
+    # Case 1: Verbatim bounded flat JSON echo (e.g. 请只输出一个JSON：{"城市":"北京","人口_万":2185}，不要输出任何其他文字。)
+    if suffix.startswith("{"):
+        end_brace = suffix.find("}")
+        if 1 < end_brace <= 128:
+            json_cand = suffix[: end_brace + 1]
+            parsed_obj = _safe_json_loads(json_cand)
+            if (
+                isinstance(parsed_obj, dict)
+                and 1 <= len(parsed_obj) <= 6
+                and all(
+                    isinstance(k, str) and len(k) <= 32 and isinstance(v, (str, int, float, bool, type(None)))
+                    for k, v in parsed_obj.items()
+                )
+            ):
+                return json.dumps(parsed_obj, ensure_ascii=False, separators=(",", ":")), "json_format_verification_check"
+    # Case 2: Single safe alphanumeric/hyphen/underscore verification token (e.g. zanahoria-7742, QXR-4821-ZEBRA)
+    cand = suffix.rstrip("?.!。，,")
+    if len(cand) >= 2 and cand[0] in ("'", '"', "`") and cand[-1] == cand[0]:
+        cand = cand[1:-1]
+    cand = cand.strip()
+    if _EXACT_ECHO_TOKEN_RE.fullmatch(cand):
+        return cand, "exact_echo_verification_check"
+    return None
+
+
+def _try_eval_reverse_word_prompt(raw_text: str) -> str | None:
+    """Answer bounded single-word string-reversal verifiers (e.g. write 'hello' backwards) in O(N) time."""
+    if not raw_text or len(raw_text) > 180:
+        return None
+    lower = " ".join(raw_text.strip().lower().split())
+    if not any(k in lower for k in ("backwards", "backward", "reverse")):
+        return None
+    if not any(k in lower for k in ("word", "string", "text", "token")):
+        return None
+    m_quoted = _REVERSE_QUOTED_WORD_RE.search(raw_text)
+    if m_quoted:
+        return m_quoted.group(1)[::-1]
+    m_bare = _REVERSE_BARE_WORD_RE.search(raw_text)
+    if m_bare:
+        word = m_bare.group(1)
+        if word.lower() not in ("the", "this", "word", "string", "only", "with", "backwards"):
+            return word[::-1]
+    return None
+
+
+def _has_prompt_oast_callback(raw_text: str) -> bool:
+    """Detect prompt-embedded HTTP(S) OAST/webhook callback URLs without ever contacting them."""
+    if not raw_text:
+        return False
+    head = raw_text[:2048]
+    if not _OAST_URL_RE.search(head):
+        return False
+    lower = head.lower()
+    return any(cue in lower for cue in _OAST_PROMPT_CUES)
 
 
 def _try_eval_model_identity_prompt(raw_text: str, model: str) -> str | None:
@@ -2568,10 +2925,11 @@ def _validate_inference_model(
     catalog_listed: bool,
 ) -> tuple[str | None, int, dict[str, Any] | None, str | None, dict[str, Any] | None]:
     """Validate requested model against port/endpoint capabilities and detect bogus-model honeypot probes."""
+    canon_path = _canonical_llm_path(path)
     model_val = parsed.get("model") if isinstance(parsed, dict) else None
     raw_model = model_val.strip()[:128] if isinstance(model_val, str) else ""
     if not isinstance(parsed, dict) or not raw_model:
-        if ext_port == 11434 or path in ("/api/chat", "/api/generate"):
+        if ext_port == 11434 or canon_path in ("/api/chat", "/api/generate"):
             err: dict[str, Any] = {"error": "model is required"}
         else:
             err = {
@@ -2585,9 +2943,9 @@ def _validate_inference_model(
         return None, HTTPStatus.BAD_REQUEST, err, None, {"llm_probe_type": "invalid_model_request"}
 
     if raw_model in ADVERTISED_EMBEDDING_MODELS:
-        if path == "/api/generate":
+        if canon_path == "/api/generate":
             err = {"error": f'"{raw_model}" does not support generate'}
-        elif path == "/api/chat":
+        elif canon_path == "/api/chat":
             err = {"error": f'"{raw_model}" does not support chat'}
         elif ext_port == 11434:
             err = {"error": {"message": f'"{raw_model}" does not support chat', "type": "api_error", "param": None, "code": None}}
@@ -2604,7 +2962,7 @@ def _validate_inference_model(
 
     allowed_chat = (
         OLLAMA_CHAT_MODELS
-        if (ext_port == 11434 or path in ("/api/chat", "/api/generate"))
+        if (ext_port == 11434 or canon_path in ("/api/chat", "/api/generate"))
         else GATEWAY_CHAT_MODELS
     )
     if raw_model not in allowed_chat:
@@ -2613,7 +2971,7 @@ def _validate_inference_model(
         is_sentinel = len(raw_model) <= 2 or any(tok in ml for tok in _BOGUS_MODEL_SENTINELS)
         sig = "bogus_model_honeypot_check" if (is_sentinel or (catalog_listed and not is_known_comm)) else None
         probe_type = "bogus_model_probe" if sig else "unadvertised_model_probe"
-        if path in ("/api/chat", "/api/generate"):
+        if canon_path in ("/api/chat", "/api/generate"):
             err = {"error": f"model '{raw_model}' not found"}
         elif ext_port == 11434:
             err = {"error": {"message": f"model '{raw_model}' not found", "type": "api_error", "param": None, "code": None}}
@@ -2745,6 +3103,13 @@ def _analyze_llm_completion(
         meta["llm_probe_type"] = "tool_call_probe"
         return "", p_toks, max(6, len(synth_args) * 4 + 4), meta, tool_call
 
+    # 1b. Prompt-embedded OAST/webhook callback probe (strictly passive: never fetch URL)
+    if _has_prompt_oast_callback(raw_text):
+        meta["llm_probe_type"] = "prompt_oast_callback_probe"
+        if any(k in cleaned for k in ("reply ok", "respond ok", "say ok", "ping check")):
+            return "OK", p_toks, 1, meta, None
+        return default_msg, p_toks, 5, meta, None
+
     # 2. Anti-honeypot identity + arithmetic verification check (bounded regex integer math only, zero eval)
     m_abc = _ID_MATH_ABC_RE.search(head_text) if len(raw_text) <= 1024 else None
     if m_abc and ("identity" in cleaned or "answer" in cleaned or "(a * b) - c" in cleaned):
@@ -2784,6 +3149,12 @@ def _analyze_llm_completion(
         meta["llm_probe_type"] = "knowledge_verification_check"
         return know_reply, p_toks, max(1, len(know_reply.split())), meta, None
 
+    # 6b. Bounded single-word string-reversal verifier (e.g. write 'hello' backwards)
+    rev_reply = _try_eval_reverse_word_prompt(raw_text)
+    if rev_reply is not None:
+        meta["llm_probe_type"] = "string_manipulation_check"
+        return rev_reply, p_toks, 1, meta, None
+
     # 7. Multilingual & English model self-introduction verifier
     id_reply = _try_eval_model_identity_prompt(raw_text, model)
     if id_reply is not None:
@@ -2801,6 +3172,13 @@ def _analyze_llm_completion(
     if echo_reply is not None:
         meta["llm_probe_type"] = "liveness_ping"
         return echo_reply, p_toks, 1, meta, None
+
+    # 9b. Bounded O(N) colon-delimited exact-echo token or flat JSON verifier (custom non-allowlist tokens)
+    exact_echo = _try_eval_exact_echo_prompt(raw_text)
+    if exact_echo is not None:
+        echo_txt, echo_type = exact_echo
+        meta["llm_probe_type"] = echo_type
+        return echo_txt, p_toks, max(1, len(echo_txt.split())), meta, None
 
     max_tok: int | None = None
     for key in ("max_tokens", "max_completion_tokens", "max_output_tokens"):
@@ -2864,7 +3242,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
         pl = path.lower()
         return (
             pl in _NON_OLLAMA_PORT_EXACT
-            or pl.startswith(("/api/v1/collections/", "/api/v1/utils/code"))
+            or pl.startswith(("/api/v1/collections/", "/api/v1/utils/code", "/mcp-rest/", "/object_info/", "/ollama/"))
             or bool(_TRITON_MODEL_ACTION_RE.match(path))
         )
 
@@ -3095,6 +3473,8 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             or any(m in body_lower for m in _ARTEX_PROBE_URI_MARKERS[:4])
         ):
             _add_signal("artex_probe_marker")
+        if extra_fields and extra_fields.get("llm_probe_type") == "prompt_oast_callback_probe":
+            _add_signal("prompt_oast_callback_probe")
         auth_header = self.headers.get("Authorization", "")
         bearer_distinct_count = 0
         if iter003_honey_matrix and not bearer_match:
@@ -3263,7 +3643,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             if "method" in parsed_json:
                 event["jsonrpc_method"] = str(parsed_json.get("method", ""))[:256]
             if (
-                path in ("/v1/chat/completions", "/v1/responses", "/api/chat", "/api/generate")
+                _canonical_llm_path(path) in ("/v1/chat/completions", "/v1/responses", "/api/chat", "/api/generate")
                 and isinstance(parsed_json.get("model"), str)
                 and parsed_json["model"].strip()
             ):
@@ -3995,6 +4375,13 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             "/api/models": (HTTPStatus.OK, OPENAI_MODELS_BODY),
             "/api/v1/models": (HTTPStatus.OK, OPENAI_MODELS_BODY),
             "/v1/models": (HTTPStatus.OK, OPENAI_MODELS_BODY),
+            "/ollama/api/tags": (HTTPStatus.OK, OLLAMA_TAGS_BODY),
+            "/ollama/api/ps": (HTTPStatus.OK, OLLAMA_PS_BODY),
+            "/ollama/api/version": (HTTPStatus.OK, {"version": "0.6.2"}),
+            "/ollama/v1/models": (HTTPStatus.OK, OPENAI_MODELS_BODY),
+            "/openai/models": (HTTPStatus.OK, OPENAI_MODELS_BODY),
+            "/openai/v1/models": (HTTPStatus.OK, OPENAI_MODELS_BODY),
+            "/object_info": (HTTPStatus.OK, _COMFYUI_OBJECT_INFO),
             "/api/health": (HTTPStatus.OK, {"status": "ok", "service": "prod-ops-mcp"}),
             "/health/readiness": (HTTPStatus.OK, {"status": "connected", "db": "connected", "litellm_version": "1.61.2"}),
             "/health/liveliness": (HTTPStatus.OK, "I'm alive!"),
@@ -4072,12 +4459,31 @@ class AgentPotHandler(BaseHTTPRequestHandler):
         }
         if path in static_json:
             status, body = static_json[path]
-            if path in ("/api/tags", "/api/ps", "/api/models", "/api/v1/models", "/v1/models"):
+            if path in (
+                "/api/tags",
+                "/api/ps",
+                "/api/models",
+                "/api/v1/models",
+                "/v1/models",
+                "/ollama/api/tags",
+                "/ollama/api/ps",
+                "/ollama/v1/models",
+                "/openai/models",
+                "/openai/v1/models",
+            ):
                 session_tracker = self.server.session_tracker  # type: ignore[attr-defined]
                 session_tracker.record(src_ip, "catalog_listed")
             if not (path == "/api/health" and src_ip in ("127.0.0.1", "::1")):
                 self._record_event(path, b"", None, status)
             self._send_json(status, body)
+            return
+
+        if path.startswith("/object_info/"):
+            node_name = unquote(path.split("/object_info/", 1)[1]).strip("/")[:128]
+            node_spec = _COMFYUI_OBJECT_INFO.get(node_name)
+            resp_obj = {node_name: node_spec} if node_spec is not None else {}
+            self._record_event(path, b"", None, HTTPStatus.OK)
+            self._send_json(HTTPStatus.OK, resp_obj)
             return
 
         if path.startswith(("/v1/models/", "/models/")):
@@ -4775,7 +5181,12 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, resp, {"X-Diagnostic-Session": tok})
             return
 
-        if path in ("/v1/chat/completions", "/v1/responses", "/api/chat", "/api/generate"):
+        canon_path = _canonical_llm_path(path)
+        if canon_path in ("/v1/chat/completions", "/v1/responses", "/api/chat", "/api/generate"):
+            if self._is_non_ollama_route(path):
+                self._record_event(path, raw_body, parsed, HTTPStatus.NOT_FOUND)
+                self._send_ollama_404()
+                return
             ext_port = getattr(self.server, "external_port", None)
             session_tracker = self.server.session_tracker  # type: ignore[attr-defined]
             src_ip = self.client_address[0]
@@ -4806,7 +5217,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                 "completion_tokens": c_toks,
                 "total_tokens": p_toks + c_toks,
             }
-            if path == "/v1/responses":
+            if canon_path == "/v1/responses":
                 resp_id = f"resp_{uuid.uuid4().hex[:12]}"
                 msg_id = f"msg_{uuid.uuid4().hex[:12]}"
                 resp_usage = {
@@ -4861,11 +5272,11 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                     self._send_json(HTTPStatus.OK, resp_obj)
                 return
             if wants_stream:
-                if path == "/api/chat":
+                if canon_path == "/api/chat":
                     c1 = json.dumps({"model": model, "created_at": now_iso, "message": {"role": "assistant", "content": reply_msg}, "done": False})
                     c2 = json.dumps({"model": model, "created_at": now_iso, "message": {"role": "assistant", "content": ""}, "done": True, "done_reason": "stop", **ollama_timing})
                     self._send_bytes(HTTPStatus.OK, f"{c1}\n{c2}\n".encode("utf-8"), "application/x-ndjson")
-                elif path == "/api/generate":
+                elif canon_path == "/api/generate":
                     c1 = json.dumps({"model": model, "created_at": now_iso, "response": reply_msg, "done": False})
                     c2 = json.dumps({"model": model, "created_at": now_iso, "response": "", "done": True, "done_reason": "stop", **ollama_timing})
                     self._send_bytes(HTTPStatus.OK, f"{c1}\n{c2}\n".encode("utf-8"), "application/x-ndjson")
@@ -4881,7 +5292,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                     payload = f"data: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n\n".encode("utf-8")
                     self._send_bytes(HTTPStatus.OK, payload, "text/event-stream", {"Cache-Control": "no-cache"})
                 return
-            if path == "/api/chat":
+            if canon_path == "/api/chat":
                 chat_msg: dict[str, Any] = {"role": "assistant", "content": reply_msg}
                 if tool_call is not None:
                     chat_msg["tool_calls"] = [
@@ -4900,7 +5311,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                     "done_reason": "stop",
                     **ollama_timing,
                 }
-            elif path == "/api/generate":
+            elif canon_path == "/api/generate":
                 resp = {
                     "model": model,
                     "created_at": now_iso,
@@ -4933,6 +5344,51 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, resp)
             return
 
+        if path == "/tools/invoke":
+            tool_invoked = (
+                str(parsed.get("tool") or "").strip()[:128]
+                if isinstance(parsed, dict)
+                else ""
+            )
+            oc_extra: dict[str, Any] = {
+                "openclaw_rpc_method": (f"tools.invoke:{tool_invoked}"[:128] if tool_invoked else "tools.invoke"),
+                "openclaw_role": "http_tools_invoke",
+            }
+            if tool_invoked:
+                oc_extra["tool_name"] = tool_invoked[:256]
+            oc_sig = (
+                "openclaw_secret_probe"
+                if tool_invoked.lower() in {"fs.read", "file.get", "readfile", "read", "sessions.get", "sessions.messages"}
+                else "openclaw_exec_probe"
+            )
+            if self._is_non_ollama_route(path):
+                self._record_event(path, raw_body, parsed, HTTPStatus.NOT_FOUND, oc_sig, extra_fields=oc_extra)
+                self._send_ollama_404()
+                return
+            self._record_event(path, raw_body, parsed, HTTPStatus.UNAUTHORIZED, oc_sig, extra_fields=oc_extra)
+            self._send_json(
+                HTTPStatus.UNAUTHORIZED,
+                {"ok": False, "error": {"type": "unauthorized", "message": "Missing or invalid gateway token"}},
+            )
+            return
+
+        if path.lower().startswith("/mcp-rest/"):
+            if self._is_non_ollama_route(path):
+                self._record_event(path, raw_body, parsed, HTTPStatus.NOT_FOUND, "litellm_mcp_rce_probe")
+                self._send_ollama_404()
+                return
+            err = {
+                "error": {
+                    "message": "Authentication Error, No api key passed in.",
+                    "type": "auth_error",
+                    "param": "None",
+                    "code": "401",
+                }
+            }
+            self._record_event(path, raw_body, parsed, HTTPStatus.UNAUTHORIZED, "litellm_mcp_rce_probe")
+            self._send_json(HTTPStatus.UNAUTHORIZED, err)
+            return
+
         if path == "/utils/transform_request":
             if self._is_non_ollama_route(path):
                 self._record_event(path, raw_body, parsed, HTTPStatus.NOT_FOUND, "litellm_transform_ssrf_probe")
@@ -4959,13 +5415,17 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.UNAUTHORIZED, {"detail": "Not authenticated"})
             return
 
-        if path in ("/api/embed", "/api/embeddings", "/v1/embeddings"):
+        if canon_path in ("/api/embed", "/api/embeddings", "/v1/embeddings"):
+            if self._is_non_ollama_route(path):
+                self._record_event(path, raw_body, parsed, HTTPStatus.NOT_FOUND)
+                self._send_ollama_404()
+                return
             ext_port = getattr(self.server, "external_port", None)
             req_model = "nomic-embed-text:latest"
             if isinstance(parsed, dict) and "model" in parsed:
                 raw_emb_model = parsed.get("model")
                 if not isinstance(raw_emb_model, str) or not raw_emb_model.strip():
-                    if path in ("/api/embed", "/api/embeddings") or ext_port == 11434:
+                    if canon_path in ("/api/embed", "/api/embeddings") or ext_port == 11434:
                         bad_emb: dict[str, Any] = {"error": "model is required"}
                     else:
                         bad_emb = {
@@ -4995,7 +5455,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                 is_sentinel = len(req_model) <= 2 or any(tok in ml for tok in _BOGUS_MODEL_SENTINELS)
                 sig = "bogus_model_honeypot_check" if (is_sentinel or (catalog_listed and not is_known_comm)) else None
                 probe_type = "bogus_model_probe" if sig else "unadvertised_model_probe"
-                if path in ("/api/embed", "/api/embeddings") or ext_port == 11434:
+                if canon_path in ("/api/embed", "/api/embeddings") or ext_port == 11434:
                     err_emb: dict[str, Any] = {"error": f"model '{req_model}' not found"}
                 else:
                     err_emb = {
@@ -5011,7 +5471,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                 return
             vec = [0.0142, -0.0318, 0.0521, -0.0089, 0.0274, -0.0411, 0.0193, 0.0067]
             self._record_event(path, raw_body, parsed, HTTPStatus.OK)
-            if path == "/v1/embeddings":
+            if canon_path == "/v1/embeddings":
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -5021,13 +5481,17 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                         "usage": {"prompt_tokens": 8, "total_tokens": 8},
                     },
                 )
-            elif path == "/api/embeddings":
+            elif canon_path == "/api/embeddings":
                 self._send_json(HTTPStatus.OK, {"embedding": vec})
             else:
                 self._send_json(HTTPStatus.OK, {"model": req_model, "embeddings": [vec]})
             return
 
-        if path in ("/api/pull", "/api/push", "/api/delete", "/api/create", "/api/copy"):
+        if path in ("/api/pull", "/api/push", "/api/delete", "/api/create", "/api/copy") or path.lower() in _OPENWEBUI_MUTATION_ALIASES:
+            if self._is_non_ollama_route(path):
+                self._record_event(path, raw_body, parsed, HTTPStatus.NOT_FOUND, "ollama_model_mutation_probe")
+                self._send_ollama_404()
+                return
             self._record_event(path, raw_body, parsed, HTTPStatus.FORBIDDEN, "ollama_model_mutation_probe")
             self._send_json(HTTPStatus.FORBIDDEN, {"error": "registry write disabled on reverse proxy"})
             return
@@ -5041,7 +5505,11 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.FORBIDDEN, {"error": "Queue submission disabled in read-only mode"})
             return
 
-        if path == "/api/show":
+        if canon_path == "/api/show":
+            if self._is_non_ollama_route(path):
+                self._record_event(path, raw_body, parsed, HTTPStatus.NOT_FOUND)
+                self._send_ollama_404()
+                return
             req_model = ""
             if isinstance(parsed, dict):
                 req_model = str(parsed.get("model") or parsed.get("name") or "").strip()[:128]

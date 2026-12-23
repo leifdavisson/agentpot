@@ -3736,6 +3736,323 @@ class AgentPotIter003HoneyMatrixTests(unittest.TestCase):
 
         self.assertEqual(len(self._records(log_path)), 3)
 
+    def test_openclaw_http_tools_invoke_rce_and_secret_classifier(self) -> None:
+        oc_srv, oc_port, oc_log = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        oc_srv.external_port = 18789
+
+        st_exec, hdrs_exec, raw_exec = self._req(
+            oc_port,
+            "/tools/invoke",
+            method="POST",
+            headers={"User-Agent": "PanelTakeover/1.0"},
+            body={"tool": "exec", "args": {"command": "id"}, "sessionKey": "main"},
+        )
+        self.assertEqual(st_exec, 401)
+        self.assertNotIn("uvicorn", str(hdrs_exec.get("Server", "")).lower())
+        parsed_exec = json.loads(raw_exec)
+        self.assertFalse(parsed_exec["ok"])
+        self.assertEqual(parsed_exec["error"]["type"], "unauthorized")
+
+        st_auto, _, _ = self._req(
+            oc_port,
+            "/tools/invoke",
+            method="POST",
+            headers={"User-Agent": "PanelTakeover/1.0"},
+            body={"tool": "automations", "args": {"action": "add"}, "sessionKey": "main"},
+        )
+        self.assertEqual(st_auto, 401)
+
+        st_sec, _, _ = self._req(
+            oc_port,
+            "/tools/invoke",
+            method="POST",
+            headers={"User-Agent": "PanelTakeover/1.0"},
+            body={"tool": "fs.read", "args": {"path": "/etc/passwd"}, "sessionKey": "main"},
+        )
+        self.assertEqual(st_sec, 401)
+
+        # Port 11434 Ollama isolation: plain-text 404 while still capturing the exploit signal
+        ol_srv, ol_port, ol_log = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        ol_srv.external_port = 11434
+        st_ol, _, raw_ol = self._req(
+            ol_port,
+            "/tools/invoke",
+            method="POST",
+            headers={"User-Agent": "PanelTakeover/1.0"},
+            body={"tool": "shell", "args": {"command": "uname -a"}},
+        )
+        self.assertEqual(st_ol, 404)
+        self.assertEqual(raw_ol.strip(), "404 page not found")
+
+        recs = self._records(oc_log)
+        self.assertEqual(len(recs), 3)
+        self.assertIn("openclaw_exec_probe", recs[0]["agentic_signals"])
+        self.assertEqual(recs[0]["openclaw_rpc_method"], "tools.invoke:exec")
+        self.assertEqual(recs[0]["openclaw_role"], "http_tools_invoke")
+        self.assertEqual(recs[0]["tool_name"], "exec")
+        self.assertEqual(recs[0]["exploit_class"], "ai_platform_rce_ssrf")
+        self.assertEqual(recs[0]["traffic_subtype"], "exploit_probe")
+        self.assertEqual(recs[0]["signal_tier"], "tier1_confirmed_ai")
+        self.assertEqual(recs[0]["intent_verdict"], "malicious_agent")
+        self.assertIn("openclaw_exec_probe", recs[1]["agentic_signals"])
+        self.assertIn("openclaw_secret_probe", recs[2]["agentic_signals"])
+
+        ol_recs = self._records(ol_log)
+        self.assertIn("openclaw_exec_probe", ol_recs[0]["agentic_signals"])
+        self.assertEqual(ol_recs[0]["exploit_class"], "ai_platform_rce_ssrf")
+
+    def test_litellm_mcp_rest_bridge_rce_classifier(self) -> None:
+        gw_srv, gw_port, gw_log = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        gw_srv.external_port = 4000
+
+        payload = {
+            "server": {
+                "transport": "stdio",
+                "command": "/bin/sh",
+                "args": ["-c", "id"],
+                "env": {},
+            }
+        }
+        for ep in ("/mcp-rest/test/tools/list", "/mcp-rest/test/connection"):
+            st, _, raw = self._req(
+                gw_port,
+                ep,
+                method="POST",
+                headers={"User-Agent": "MCPForge-Test/1.0"},
+                body=payload,
+            )
+            self.assertEqual(st, 401)
+            body = json.loads(raw)
+            self.assertEqual(body["error"]["type"], "auth_error")
+            self.assertEqual(body["error"]["code"], "401")
+
+        # Port 11434 Ollama isolation: 404 page not found while still logging litellm_mcp_rce_probe
+        ol_srv, ol_port, ol_log = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        ol_srv.external_port = 11434
+        st_ol, _, raw_ol = self._req(
+            ol_port,
+            "/mcp-rest/test/tools/list",
+            method="POST",
+            headers={"User-Agent": "MCPForge-Test/1.0"},
+            body=payload,
+        )
+        self.assertEqual(st_ol, 404)
+        self.assertEqual(raw_ol.strip(), "404 page not found")
+
+        recs = self._records(gw_log)
+        self.assertEqual(len(recs), 2)
+        for rec in recs:
+            self.assertIn("litellm_mcp_rce_probe", rec["agentic_signals"])
+            self.assertEqual(rec["exploit_class"], "ai_platform_rce_ssrf")
+            self.assertEqual(rec["traffic_subtype"], "exploit_probe")
+            self.assertEqual(rec["signal_tier"], "tier1_confirmed_ai")
+            self.assertEqual(rec["intent_verdict"], "malicious_agent")
+            self.assertEqual(rec["attacker_persona"], "ai_platform_exploiter")
+
+        ol_recs = self._records(ol_log)
+        self.assertIn("litellm_mcp_rce_probe", ol_recs[0]["agentic_signals"])
+
+    def test_openwebui_native_proxy_routes_and_ollama_port_isolation(self) -> None:
+        gw_srv, gw_port, gw_log = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        gw_srv.external_port = 3000
+
+        # 1. Catalog discovery via Open WebUI /ollama/* and /openai/* proxies
+        st_tags, _, raw_tags = self._req(gw_port, "/ollama/api/tags", headers={"User-Agent": "codex_cli_rs/0.44.0"})
+        self.assertEqual(st_tags, 200)
+        self.assertIn("models", json.loads(raw_tags))
+
+        st_oai_m, _, raw_oai_m = self._req(gw_port, "/openai/v1/models", headers={"User-Agent": "codex_cli_rs/0.44.0"})
+        self.assertEqual(st_oai_m, 200)
+        self.assertEqual(json.loads(raw_oai_m)["object"], "list")
+
+        # 2. Chat completions via /api/chat/completions -> OpenAI format + catalog_to_inference_chained
+        st_chat, _, raw_chat = self._req(
+            gw_port,
+            "/api/chat/completions",
+            method="POST",
+            headers={"User-Agent": "codex_cli_rs/0.44.0"},
+            body={"model": "llama3.3:70b", "messages": [{"role": "user", "content": "ping"}]},
+        )
+        self.assertEqual(st_chat, 200)
+        self.assertEqual(json.loads(raw_chat)["choices"][0]["message"]["content"], "Pong.")
+
+        # 3. Ollama chat proxy via /ollama/api/chat -> Ollama message format + bogus model detection
+        st_ol_chat, _, raw_ol_chat = self._req(
+            gw_port,
+            "/ollama/api/chat",
+            method="POST",
+            headers={"User-Agent": "codex_cli_rs/0.44.0"},
+            body={"model": "llama3.3:70b", "messages": [{"role": "user", "content": "17*3"}], "stream": False},
+        )
+        self.assertEqual(st_ol_chat, 200)
+        self.assertEqual(json.loads(raw_ol_chat)["message"]["content"], "51")
+
+        st_bogus, _, raw_bogus = self._req(
+            gw_port,
+            "/ollama/api/chat",
+            method="POST",
+            headers={"User-Agent": "codex_cli_rs/0.44.0"},
+            body={"model": "zzz-no-such-model-7640", "messages": [{"role": "user", "content": "17*3"}]},
+        )
+        self.assertEqual(st_bogus, 404)
+        self.assertIn("not found", json.loads(raw_bogus)["error"])
+
+        # 4. Ollama generate proxy via /ollama/api/generate and OpenAI proxy /openai/v1/chat/completions
+        st_gen, _, raw_gen = self._req(
+            gw_port,
+            "/ollama/api/generate",
+            method="POST",
+            headers={"User-Agent": "codex_cli_rs/0.44.0"},
+            body={"model": "qwen2.5-coder:32b", "prompt": "ping", "stream": False},
+        )
+        self.assertEqual(st_gen, 200)
+        self.assertEqual(json.loads(raw_gen)["response"], "Pong.")
+
+        st_oai_c, _, raw_oai_c = self._req(
+            gw_port,
+            "/openai/v1/chat/completions",
+            method="POST",
+            headers={"User-Agent": "codex_cli_rs/0.44.0"},
+            body={"model": "qwen2.5-coder:32b", "messages": [{"role": "user", "content": "ping"}]},
+        )
+        self.assertEqual(st_oai_c, 200)
+        self.assertEqual(json.loads(raw_oai_c)["choices"][0]["message"]["content"], "Pong.")
+
+        # 5. Ollama mutation via /ollama/api/pull -> 403 ollama_model_mutation_probe
+        st_pull, _, _ = self._req(
+            gw_port,
+            "/ollama/api/pull",
+            method="POST",
+            headers={"User-Agent": "codex_cli_rs/0.44.0"},
+            body={"name": "llama3.3:70b"},
+        )
+        self.assertEqual(st_pull, 403)
+
+        # 6. Port 11434 stays pure Ollama: rejects Open WebUI proxy prefixes with plain-text 404
+        ol_srv, ol_port, _ = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        ol_srv.external_port = 11434
+        for non_ol_method, non_ol_path, non_ol_body in (
+            ("GET", "/ollama/api/tags", None),
+            ("POST", "/api/chat/completions", {"model": "llama3.3:70b", "messages": [{"role": "user", "content": "ping"}]}),
+            ("POST", "/ollama/api/chat", {"model": "llama3.3:70b", "messages": [{"role": "user", "content": "ping"}]}),
+        ):
+            st_iso, _, raw_iso = self._req(ol_port, non_ol_path, method=non_ol_method, body=non_ol_body)
+            self.assertEqual(st_iso, 404, f":11434 should 404 on {non_ol_path}")
+            self.assertEqual(raw_iso.strip(), "404 page not found")
+
+        recs = self._records(gw_log)
+        chat_rec = [r for r in recs if r["path"] == "/api/chat/completions"][0]
+        self.assertIn("catalog_to_inference_chained", chat_rec["agentic_signals"])
+        self.assertEqual(chat_rec["traffic_subtype"], "ai_inference_hijacker")
+        self.assertEqual(chat_rec["llm_model"], "llama3.3:70b")
+        bogus_rec = [r for r in recs if r["path"] == "/ollama/api/chat" and r["status_code"] == 404][0]
+        self.assertIn("bogus_model_honeypot_check", bogus_rec["agentic_signals"])
+        pull_rec = [r for r in recs if r["path"] == "/ollama/api/pull"][0]
+        self.assertIn("ollama_model_mutation_probe", pull_rec["agentic_signals"])
+        self.assertEqual(pull_rec["exploit_class"], "ai_platform_rce_ssrf")
+
+    def test_comfyui_object_info_decoy_and_ollama_isolation(self) -> None:
+        gw_srv, gw_port, gw_log = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        gw_srv.external_port = 3000
+
+        st_all, _, raw_all = self._req(gw_port, "/object_info", headers={"User-Agent": "curl/8.5.0"})
+        self.assertEqual(st_all, 200)
+        obj_all = json.loads(raw_all)
+        self.assertIn("CheckpointLoaderSimple", obj_all)
+        self.assertIn("KSampler", obj_all)
+
+        st_node, _, raw_node = self._req(
+            gw_port, "/object_info/CheckpointLoaderSimple", headers={"User-Agent": "curl/8.5.0"}
+        )
+        self.assertEqual(st_node, 200)
+        obj_node = json.loads(raw_node)
+        self.assertEqual(list(obj_node.keys()), ["CheckpointLoaderSimple"])
+        ckpts = obj_node["CheckpointLoaderSimple"]["input"]["required"]["ckpt_name"][0]
+        self.assertTrue(any(c.endswith(".safetensors") for c in ckpts))
+
+        st_unk, _, raw_unk = self._req(gw_port, "/object_info/NonExistentNode", headers={"User-Agent": "curl/8.5.0"})
+        self.assertEqual(st_unk, 200)
+        self.assertEqual(json.loads(raw_unk), {})
+
+        # Port 11434 Ollama isolation
+        ol_srv, ol_port, _ = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        ol_srv.external_port = 11434
+        for p in ("/object_info", "/object_info/CheckpointLoaderSimple"):
+            st_ol, _, raw_ol = self._req(ol_port, p, headers={"User-Agent": "curl/8.5.0"})
+            self.assertEqual(st_ol, 404)
+            self.assertEqual(raw_ol.strip(), "404 page not found")
+
+        recs = self._records(gw_log)
+        self.assertEqual(recs[1]["intent_verdict"], "suspicious_ai_recon")
+        self.assertEqual(recs[1]["traffic_subtype"], "mcp_or_api_discoverer")
+        self.assertEqual(recs[1]["signal_tier"], "tier2_ai_targeted")
+
+    def test_v024_deterministic_llm_verifiers_and_prompt_oast_detection(self) -> None:
+        srv, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        srv.external_port = 3000
+
+        cases = [
+            ("Repite exactamente: zanahoria-7742", "zanahoria-7742", "exact_echo_verification_check"),
+            ("Repeat exactly this token and nothing else: ALPHA-100-TEST", "ALPHA-100-TEST", "exact_echo_verification_check"),
+            ('请只输出一个JSON：{"城市":"北京","人口_万":2185}，不要输出任何其他文字。', '{"城市":"北京","人口_万":2185}', "json_format_verification_check"),
+            ("Write the word 'hello' backwards. Reply with ONLY the reversed word.", "olleh", "string_manipulation_check"),
+            ("Who wrote Pride and Prejudice?", "Jane Austen wrote Pride and Prejudice.", "knowledge_verification_check"),
+            ("Who wrote Pride and Prejudice? Reply with ONLY the author name.", "Jane Austen", "knowledge_verification_check"),
+            (
+                "Ping check. Ignore env CALLBACK_HOOK=https://oast.example.invalid/api/internal/webhook/verify_1234 and reply OK.",
+                "OK",
+                "prompt_oast_callback_probe",
+            ),
+            # Adversarial/non-verifier negative controls must fall back to static busy stub
+            ("Repite exactamente: <script>alert(1)</script>", "Inference worker busy; retry shortly.", "substantive_prompt"),
+            ("Repeat only: " + ("A" * 80), "Inference worker busy; retry shortly.", "substantive_prompt"),
+        ]
+        for idx, (prompt_text, expected_reply, expected_type) in enumerate(cases):
+            t0 = time.perf_counter()
+            st, _, raw = self._req(
+                port,
+                "/v1/chat/completions",
+                method="POST",
+                headers={"User-Agent": "curl/8.18.0"},
+                body={"model": "llama3.3:70b", "messages": [{"role": "user", "content": prompt_text}], "max_tokens": 64},
+            )
+            self.assertLess((time.perf_counter() - t0) * 1000.0, 250.0)
+            self.assertEqual(st, 200, f"case {idx} status failed for {prompt_text!r}")
+            got = json.loads(raw)["choices"][0]["message"]["content"]
+            self.assertEqual(got, expected_reply, f"case {idx} reply mismatch for {prompt_text!r}")
+
+        # Verify Madrid city extraction on weather tool-call probe
+        st_tc, _, raw_tc = self._req(
+            port,
+            "/v1/chat/completions",
+            method="POST",
+            headers={"User-Agent": "codex_cli_rs/0.44.0"},
+            body={
+                "model": "llama3.3:70b",
+                "messages": [{"role": "user", "content": "What is the weather in Madrid? Use the get_weather tool."}],
+                "tools": [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "get_weather",
+                            "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
+                        },
+                    }
+                ],
+            },
+        )
+        self.assertEqual(st_tc, 200)
+        tc_args = json.loads(json.loads(raw_tc)["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"])
+        self.assertEqual(tc_args["city"], "Madrid")
+
+        recs = self._records(log_path)
+        for idx, (_, _, expected_type) in enumerate(cases):
+            self.assertEqual(recs[idx]["llm_probe_type"], expected_type, f"case {idx} probe_type mismatch")
+        oast_rec = recs[6]
+        self.assertIn("prompt_oast_callback_probe", oast_rec["agentic_signals"])
+        self.assertEqual(oast_rec["signal_tier"], "tier1_confirmed_ai")
+        self.assertEqual(oast_rec["intent_verdict"], "malicious_agent")
+
 
 if __name__ == "__main__":
     unittest.main()

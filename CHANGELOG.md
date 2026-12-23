@@ -6,6 +6,17 @@ All notable changes to **AgentPot** are documented in this file. Formats follow 
 
 ---
 
+## [v0.2.4] - 2026-12-22
+
+### Added
+- **[OpenClaw](https://openclaw.ai/) HTTP Tool-Invocation RCE Classifier (`POST /tools/invoke`):** Captures HTTP tool-execution payloads (e.g., `exec`, `shell`, `automations`, and filesystem reads) with authentic `401 Unauthorized` JSON responses, emitting `openclaw_exec_probe` / `openclaw_secret_probe`, `openclaw_rpc_method`, `openclaw_role`, `tool_name`, and `exploit_class="ai_platform_rce_ssrf"` (`tier1_confirmed_ai`, `malicious_agent`), plus companion [Suricata](https://suricata.io/) rule `SID 9100027`.
+- **[LiteLLM](https://github.com/BerriAI/litellm) MCP-REST Bridge Stdio RCE Classifier (`POST /mcp-rest/test/*`):** Captures MCP-REST stdio command-injection sweeps against `/mcp-rest/test/tools/list` and `/mcp-rest/test/connection` with authentic LiteLLM `401` auth errors, new signal `litellm_mcp_rce_probe` (`ai_platform_rce_ssrf`, `ai_platform_exploiter`, `tier1_confirmed_ai`), and companion [Suricata](https://suricata.io/) rule `SID 9100028`.
+- **[Open WebUI](https://openwebui.com/) Native Inference Proxy Routes (`/api/chat/completions`, `/ollama/*`, `/openai/v1/*`):** Maps Open WebUI proxy catalog (`GET /ollama/api/tags`, `/ollama/api/ps`, `/ollama/api/version`, `/ollama/v1/models`, `/openai/v1/models`) and inference/mutation aliases (`/api/chat/completions`, `/api/v1/chat/completions`, `/ollama/api/chat`, `/ollama/api/generate`, `/ollama/v1/chat/completions`, `/openai/v1/chat/completions`, `/ollama/api/show`, `/ollama/api/embed*`, `/ollama/api/{pull,push,delete,create,copy}`) through the canonical model-validation, anti-evasion, and deterministic verifier pipeline while preserving strict `:11434` [Ollama](https://ollama.com/) port isolation and adding [Suricata](https://suricata.io/) rule `SID 9100029`.
+- **[ComfyUI](https://github.com/comfyanonymous/ComfyUI) Node Introspection Decoy (`GET /object_info`, `GET /object_info/<NodeClass>`):** Serves read-only synthetic `CheckpointLoaderSimple`, `CLIPTextEncode`, `KSampler`, and `SaveImage` node schemas (matching `/system_stats`, `/queue`, and `403` `POST /prompt`) with `:11434` isolation and [Suricata](https://suricata.io/) rule `SID 9100030`.
+- **Expanded Safe Deterministic LLM Verifiers & Prompt-OAST Detection:** Added $O(N)$ non-backtracking colon-delimited exact-echo token & bounded flat-JSON echo verifiers (`exact_echo_verification_check`, `json_format_verification_check`), bounded single-word string-reversal verification (`string_manipulation_check`), expanded canonical trivia and `Madrid` tool-call city synthesis, and passive detection of prompt-embedded OAST/webhook callback URLs (`prompt_oast_callback_probe`, zero outbound requests). Updated [Elastic Kibana](https://www.elastic.co/kibana) `p-ag-signals` KPI query and expanded the unit test suite to **`77` tests**.
+
+---
+
 ## [v0.2.3] - 2026-12-20
 
 ### Security

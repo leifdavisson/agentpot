@@ -528,11 +528,11 @@ def build_agentpot_dashboard() -> dict:
                 "canary_cross_ip_replayed or robots_disallow_violated or self_identified_mcp_tool or "
                 "self_identified_http_session or ghost_tool_invoked or mcp_resource_read or "
                 "catalog_to_inference_chained or ai_cred_traversal_probe or ai_stack_env_probe or "
-                "cloud_secret_traversal_probe or litellm_transform_ssrf_probe or "
+                "cloud_secret_traversal_probe or litellm_transform_ssrf_probe or litellm_mcp_rce_probe or "
                 "openwebui_code_exec_probe or openwebui_signup_probe or triton_model_load_probe or "
                 "n8n_auth_probe or n8n_workflow_exec_probe or openclaw_ws_session or openclaw_exec_probe or "
                 "openclaw_secret_probe or ollama_model_mutation_probe or bogus_model_honeypot_check or "
-                "bearer_dictionary_bruteforce or "
+                "prompt_oast_callback_probe or bearer_dictionary_bruteforce or "
                 "pip_index_probed or git_client_probed or artex_probe_marker or unsigned_jwt_alg_none"
                 ") or js_runtime_executed: true"
             ),
