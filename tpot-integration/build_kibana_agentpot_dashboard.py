@@ -527,7 +527,7 @@ def build_agentpot_dashboard() -> dict:
                 "hint_followed_sql_schema or rag_collection_queried or canary_token_replayed or "
                 "canary_cross_ip_replayed or robots_disallow_violated or self_identified_mcp_tool or "
                 "self_identified_http_session or ghost_tool_invoked or mcp_resource_read or "
-                "catalog_to_inference_chained or ai_cred_traversal_probe or ai_stack_env_probe or "
+                "catalog_to_inference_chained or comfyui_workflow_submitted or ai_cred_traversal_probe or ai_stack_env_probe or "
                 "cloud_secret_traversal_probe or litellm_transform_ssrf_probe or litellm_mcp_rce_probe or "
                 "openwebui_code_exec_probe or openwebui_signup_probe or triton_model_load_probe or "
                 "n8n_auth_probe or n8n_workflow_exec_probe or openclaw_ws_session or openclaw_exec_probe or "

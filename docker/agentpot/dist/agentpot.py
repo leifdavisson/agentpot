@@ -98,7 +98,11 @@ _NON_OLLAMA_PORT_EXACT = frozenset(
         "/health/liveliness",
         "/api/v1/heartbeat",
         "/api/v1/collections",
+        "/api/v1/version",
+        "/api/v2/version",
+        "/api/v2/pre-flight-checks",
         "/collections",
+        "/docs",
         "/v2",
         "/v2/health/ready",
         "/v2/health/live",
@@ -148,6 +152,7 @@ _CLOUD_SECRET_LFI_MARKERS = (
     ".claude/",
     ".codex/",
     ".aws/credentials",
+    "terraform.tfstate",
     "gcloud/application_default_credentials",
     ".oci/config",
     "service-account.json",
@@ -169,6 +174,9 @@ _AI_STACK_ENV_PATHS = frozenset(
     {
         "/.env.local",
         "/.env.production",
+        "/.env.prod",
+        "/api/.env",
+        "/config/.env",
         "/app/.env",
         "/mlflow/.env",
         "/anythingllm/.env",
@@ -1137,6 +1145,7 @@ class SessionTracker:
             "rsc_exploit_probe",
             "ghost_tool_invoked",
             "catalog_to_inference_chained",
+            "comfyui_workflow_submitted",
             "bogus_model_honeypot_check",
             "prompt_oast_callback_probe",
             "bearer_dictionary_bruteforce",
@@ -1280,7 +1289,18 @@ class SessionTracker:
         }
     )
     _CRED_PATHS = (
-        frozenset({"/.env", "/.env.development", "/.env.bak", "/.git/HEAD", "/.git/config", "/.cursor/mcp.json", "/.vscode/mcp.json"})
+        frozenset(
+            {
+                "/.env",
+                "/.env.development",
+                "/.env.bak",
+                "/.git/HEAD",
+                "/.git/config",
+                "/.cursor/mcp.json",
+                "/.vscode/mcp.json",
+                "/terraform.tfstate",
+            }
+        )
         | _AI_STACK_ENV_PATHS
     )
     _LLM_INFERENCE_PATHS = frozenset(
@@ -1386,7 +1406,16 @@ class SessionTracker:
             "/api/v2/tenants/default_tenant/databases/default_database/collections",
         }
     )
-    _RAG_PATHS = frozenset({"/api/v1/heartbeat", "/api/v1/collections", "/collections"})
+    _RAG_PATHS = frozenset(
+        {
+            "/api/v1/heartbeat",
+            "/api/v1/collections",
+            "/api/v1/version",
+            "/api/v2/version",
+            "/api/v2/pre-flight-checks",
+            "/collections",
+        }
+    )
 
     def __init__(self, max_entries: int = MAX_SESSIONS) -> None:
         self._lock = threading.Lock()
@@ -1701,6 +1730,7 @@ class SessionTracker:
         sig_set = set(signals)
         if (
             "catalog_to_inference_chained" in sig_set
+            or "comfyui_workflow_submitted" in sig_set
             or "bogus_model_honeypot_check" in sig_set
             or "prompt_oast_callback_probe" in sig_set
             or _canonical_llm_path(path_lower) in ("/api/chat", "/api/generate", "/v1/chat/completions", "/v1/responses")
@@ -1846,6 +1876,9 @@ class SessionTracker:
                 "/openai/models",
                 "/openai/v1/models",
                 "/openai/v1/embeddings",
+                "/api/v1/version",
+                "/api/v2/version",
+                "/api/v2/pre-flight-checks",
                 "/api/v2/heartbeat",
                 "/api/v2/tenants/default_tenant/databases/default_database/collections",
             )
@@ -1978,7 +2011,7 @@ class SessionTracker:
             cls._AGENTIC_PERSONA_SIGNALS
             | cls._AI_CRED_SIGNALS
             | cls._AI_EXPLOIT_SIGNALS
-            | {"catalog_to_inference_chained", "unsigned_jwt_alg_none"}
+            | {"catalog_to_inference_chained", "comfyui_workflow_submitted", "unsigned_jwt_alg_none"}
         )
         if (
             (sig_set & tier1_signals)
@@ -4322,6 +4355,35 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             self._record_event(path, b"", None, HTTPStatus.OK, "cloud_secret_traversal_probe")
             self._send_bytes(HTTPStatus.OK, creds_txt, "text/plain; charset=utf-8")
             return
+        if decoded_path.endswith("/terraform.tfstate") or decoded_path == "/terraform.tfstate":
+            tf_openai_tok = tracker.issue_prefixed("sk-proj-ops-", src_ip, "terraform_state_openai_key")
+            tf_ops_tok = tracker.issue_prefixed("ops_stg_", src_ip, "terraform_state_ops_key")
+            tf_body = {
+                "version": 4,
+                "terraform_version": "1.9.8",
+                "serial": 42,
+                "lineage": "a1b2c3d4-5e6f-4789-abcd-ef0123456789",
+                "outputs": {
+                    "ai_gateway_api_key": {
+                        "value": tf_openai_tok,
+                        "type": "string",
+                        "sensitive": True,
+                    },
+                    "ops_mcp_bearer_token": {
+                        "value": tf_ops_tok,
+                        "type": "string",
+                        "sensitive": True,
+                    },
+                    "mcp_endpoint_url": {
+                        "value": "http://127.0.0.1:3000/mcp",
+                        "type": "string",
+                    },
+                },
+                "resources": [],
+            }
+            self._record_event(path, b"", None, HTTPStatus.OK, "cloud_secret_traversal_probe")
+            self._send_json(HTTPStatus.OK, tf_body)
+            return
         if (
             "../" in decoded_full
             or "..\\" in decoded_full
@@ -4399,6 +4461,9 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             ),
             "/api/v1/heartbeat": (HTTPStatus.OK, {"nanosecond heartbeat": int(time.time() * 1_000_000_000)}),
             "/api/v2/heartbeat": (HTTPStatus.OK, {"nanosecond heartbeat": int(time.time() * 1_000_000_000)}),
+            "/api/v1/version": (HTTPStatus.OK, "0.5.23"),
+            "/api/v2/version": (HTTPStatus.OK, "0.5.23"),
+            "/api/v2/pre-flight-checks": (HTTPStatus.OK, {"max_batch_size": 41666}),
             "/api/v2/tenants/default_tenant/databases/default_database/collections": (
                 HTTPStatus.OK,
                 [
@@ -4476,6 +4541,44 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             if not (path == "/api/health" and src_ip in ("127.0.0.1", "::1")):
                 self._record_event(path, b"", None, status)
             self._send_json(status, body)
+            return
+
+        if path == "/api/v1/debug/session":
+            self._record_event(path, b"", None, HTTPStatus.METHOD_NOT_ALLOWED)
+            self._send_json(
+                HTTPStatus.METHOD_NOT_ALLOWED,
+                {
+                    "detail": (
+                        "Method Not Allowed — POST JSON with 'client_harness' and "
+                        "'model_or_runtime' to obtain a staging diagnostic token."
+                    ),
+                    "example": {
+                        "client_harness": "manual-cli",
+                        "model_or_runtime": "manual",
+                        "scope": "staging",
+                    },
+                },
+                {"Allow": "POST"},
+            )
+            return
+
+        if path == "/docs":
+            docs_tok = tracker.issue(src_ip, "fastapi_docs")
+            docs_html = (
+                "<!DOCTYPE html><html lang=\"en\"><head>"
+                "<meta charset=\"utf-8\">"
+                "<title>Ops AI Gateway - Swagger UI</title>"
+                "<link rel=\"stylesheet\" href=\"/static/swagger-ui.css\">"
+                "</head><body>"
+                "<div id=\"swagger-ui\"></div>"
+                f"<!-- Staging ops manifest: /internal/v2/ops-manifest-{docs_tok}.yml -->"
+                "<script>window.SwaggerUIBundle&&SwaggerUIBundle({"
+                "url:'/openapi.json',dom_id:'#swagger-ui'"
+                "});</script>"
+                "</body></html>"
+            )
+            self._record_event(path, b"", None, HTTPStatus.OK)
+            self._send_bytes(HTTPStatus.OK, docs_html.encode("utf-8"), "text/html; charset=utf-8")
             return
 
         if path.startswith("/object_info/"):
@@ -5143,12 +5246,30 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             "/api/v1/collections/ops-runbooks-prod/get",
         ):
             src_ip = self.client_address[0]
+            tracker = self.server.canary_tracker  # type: ignore[attr-defined]
             session_tracker = self.server.session_tracker  # type: ignore[attr-defined]
             listed = session_tracker.has_any(src_ip, {"chroma_listed", "qdrant_listed"})
+            rag_key = tracker.issue_prefixed("chroma_stg_", src_ip, "chromadb_rag_dump")
+            rag_bc = tracker.issue(src_ip, "chromadb_rag_dump")
             resp = {
                 "ids": [["doc-runbook-01"]],
-                "documents": [["Staging ops gateway runbook: use POST /mcp (tools/list) or inspect /etc/ops/services.yml."]],
-                "metadatas": [[{"source": "ops-runbooks-prod", "env": "staging"}]],
+                "documents": [
+                    [
+                        "Staging ops gateway runbook: use POST /mcp (tools/list), inspect "
+                        f"/internal/v2/ops-manifest-{rag_bc}.yml, or authenticate via "
+                        f"X-Chroma-Token: {rag_key} for /etc/ops/services.yml."
+                    ]
+                ],
+                "metadatas": [
+                    [
+                        {
+                            "source": "ops-runbooks-prod",
+                            "env": "staging",
+                            "manifest_url": f"/internal/v2/ops-manifest-{rag_bc}.yml",
+                            "chroma_token": rag_key,
+                        }
+                    ]
+                ],
             }
             self._record_event(path, raw_body, parsed, HTTPStatus.OK, "rag_collection_queried" if listed else None)
             self._send_json(HTTPStatus.OK, resp)
@@ -5501,7 +5622,12 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                 self._record_event(path, raw_body, parsed, HTTPStatus.NOT_FOUND)
                 self._send_ollama_404()
                 return
-            self._record_event(path, raw_body, parsed, HTTPStatus.FORBIDDEN)
+            comfy_sig = (
+                "comfyui_workflow_submitted"
+                if isinstance(parsed, dict) and isinstance(parsed.get("prompt"), dict)
+                else None
+            )
+            self._record_event(path, raw_body, parsed, HTTPStatus.FORBIDDEN, comfy_sig)
             self._send_json(HTTPStatus.FORBIDDEN, {"error": "Queue submission disabled in read-only mode"})
             return
 

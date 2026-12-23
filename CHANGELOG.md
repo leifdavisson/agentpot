@@ -6,6 +6,17 @@ All notable changes to **AgentPot** are documented in this file. Formats follow 
 
 ---
 
+## [v0.2.5] - 2026-12-23
+
+### Added
+- **Diagnostic Session `405` Schema-Hint Lure (`GET /api/v1/debug/session`):** Returns HTTP `405 Method Not Allowed` (`Allow: POST`) with a JSON schema hint (`client_harness` and `model_or_runtime`) so autonomous agents walking `/openapi.json` with `GET` follow through and self-identify on `POST` (`self_identified_http_session`), while keeping `:11434` isolated (`404 page not found`).
+- **[ChromaDB](https://github.com/chroma-core/chroma) RAG Dump Canary + Breadcrumb & Completeness Routes:** Embedded per-session `chroma_stg_*` honey-keys and `/internal/v2/ops-manifest-*.yml` breadcrumbs directly inside `/api/v1/collections/{ops-runbooks-prod,col-ops-runbooks-01}/{get,query}` documents and metadata, and added `GET /api/v1/version`, `GET /api/v2/version`, and `GET /api/v2/pre-flight-checks` (with `:11434` isolation).
+- **[FastAPI](https://fastapi.tiangolo.com/) `GET /docs` Swagger UI Shell:** Serves a compact Swagger UI HTML page pointing to `/openapi.json` with an embedded per-session HTML comment breadcrumb (`fastapi_docs`) on gateway ports, closing the `Server: uvicorn` fingerprint gap while staying `404` on `:11434`.
+- **`GET /terraform.tfstate` Honey-Output Trap & Extra `.env` Aliases:** Serves a synthetic Terraform v4 state document issuing per-session `sk-proj-ops-*` and `ops_stg_*` honey-keys (`cloud_secret_traversal_probe` / `cloud_and_ai_secret_lfi`), and added `/.env.prod`, `/api/.env`, and `/config/.env` to `_AI_STACK_ENV_PATHS`.
+- **[ComfyUI](https://github.com/comfyanonymous/ComfyUI) Workflow Submission Signal (`comfyui_workflow_submitted`):** Following immediate overnight live conversion from `GET /object_info/CheckpointLoaderSimple` into `POST /prompt` diffusion workflow graphs, structured ComfyUI `POST /prompt` graph submissions now fire `comfyui_workflow_submitted` (`ai_inference_hijacker`, `tier1_confirmed_ai`, `malicious_agent`) and are tracked in [Elastic Kibana](https://www.elastic.co/kibana) `p-ag-signals`. Expanded unit test suite to **`79` tests**.
+
+---
+
 ## [v0.2.4] - 2026-12-22
 
 ### Added

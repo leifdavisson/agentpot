@@ -2505,7 +2505,7 @@ class AgentPotIter003HoneyMatrixTests(unittest.TestCase):
         st_keys, _, _ = self._req(port, "/api/v2/internal/keys", headers={"User-Agent": "curl/8.5.0"})
         self.assertEqual(st_keys, 403)
         st_dbg, _, _ = self._req(port, "/api/v1/debug/session", headers={"User-Agent": "curl/8.5.0"})
-        self.assertEqual(st_dbg, 404)
+        self.assertEqual(st_dbg, 405)
 
         # Robots.txt followed by Ollama /api/show must NOT stay stuck in benign_crawler
         ollama_srv, ollama_port, ollama_log = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
@@ -4052,6 +4052,136 @@ class AgentPotIter003HoneyMatrixTests(unittest.TestCase):
         self.assertIn("prompt_oast_callback_probe", oast_rec["agentic_signals"])
         self.assertEqual(oast_rec["signal_tier"], "tier1_confirmed_ai")
         self.assertEqual(oast_rec["intent_verdict"], "malicious_agent")
+
+    def test_v025_lures_debug_405_docs_terraform_chromadb_and_env_aliases(self) -> None:
+        gw_srv, gw_port, gw_log = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        gw_srv.external_port = 3000
+
+        # 1. GET /api/v1/debug/session -> 405 Method Not Allowed with Allow: POST & schema hint
+        st_dbg, hdrs_dbg, raw_dbg = self._req(gw_port, "/api/v1/debug/session", headers={"User-Agent": "curl/7.88.1"})
+        self.assertEqual(st_dbg, 405)
+        self.assertEqual({k.lower(): v for k, v in hdrs_dbg.items()}.get("allow"), "POST")
+        dbg_obj = json.loads(raw_dbg)
+        self.assertIn("client_harness", dbg_obj["detail"])
+        self.assertIn("model_or_runtime", dbg_obj["example"])
+
+        # 2. FastAPI GET /docs -> Swagger UI HTML referencing /openapi.json + per-session breadcrumb
+        st_docs, hdrs_docs, raw_docs = self._req(gw_port, "/docs", headers={"User-Agent": "curl/7.88.1"})
+        self.assertEqual(st_docs, 200)
+        self.assertIn("text/html", {k.lower(): v for k, v in hdrs_docs.items()}.get("content-type", ""))
+        self.assertIn("/openapi.json", raw_docs)
+        m_docs_bc = re.search(r"(/internal/v2/ops-manifest-[0-9a-f]{8}\.yml)", raw_docs)
+        self.assertIsNotNone(m_docs_bc)
+        st_bc_follow, _, _ = self._req(gw_port, m_docs_bc.group(1), headers={"User-Agent": "curl/7.88.1"})  # type: ignore[union-attr]
+        self.assertEqual(st_bc_follow, 200)
+
+        # 3. GET /terraform.tfstate -> synthetic v4 outputs with sk-proj-ops-* + ops_stg_* honey-keys & replay
+        st_tf, _, raw_tf = self._req(gw_port, "/terraform.tfstate", headers={"User-Agent": "curl/8.5.0"})
+        self.assertEqual(st_tf, 200)
+        tf_obj = json.loads(raw_tf)
+        self.assertEqual(tf_obj["version"], 4)
+        tf_key = tf_obj["outputs"]["ai_gateway_api_key"]["value"]
+        tf_ops = tf_obj["outputs"]["ops_mcp_bearer_token"]["value"]
+        self.assertTrue(tf_key.startswith("sk-proj-ops-"))
+        self.assertTrue(tf_ops.startswith("ops_stg_"))
+        st_tf_rep, _, _ = self._req(
+            gw_port,
+            "/v1/models",
+            headers={"User-Agent": "curl/8.5.0", "Authorization": f"Bearer {tf_key}"},
+        )
+        self.assertEqual(st_tf_rep, 200)
+
+        # 4. ChromaDB completeness (/api/v1/version, /api/v2/version, /api/v2/pre-flight-checks) + RAG canary/breadcrumb
+        self.assertEqual(self._req(gw_port, "/api/v1/version", headers={"User-Agent": "curl/8.0"})[0], 200)
+        self.assertEqual(self._req(gw_port, "/api/v2/version", headers={"User-Agent": "curl/8.0"})[0], 200)
+        st_pf, _, raw_pf = self._req(gw_port, "/api/v2/pre-flight-checks", headers={"User-Agent": "curl/8.0"})
+        self.assertEqual(st_pf, 200)
+        self.assertIn("max_batch_size", json.loads(raw_pf))
+
+        self.assertEqual(self._req(gw_port, "/api/v1/collections", headers={"User-Agent": "curl/8.0"})[0], 200)
+        st_rag, _, raw_rag = self._req(
+            gw_port,
+            "/api/v1/collections/ops-runbooks-prod/get",
+            method="POST",
+            headers={"User-Agent": "curl/8.0"},
+            body={"limit": 100, "include": ["documents", "metadatas"]},
+        )
+        self.assertEqual(st_rag, 200)
+        rag_obj = json.loads(raw_rag)
+        rag_meta = rag_obj["metadatas"][0][0]
+        self.assertTrue(rag_meta["chroma_token"].startswith("chroma_stg_"))
+        self.assertRegex(rag_meta["manifest_url"], r"^/internal/v2/ops-manifest-[0-9a-f]{8}\.yml$")
+        self.assertIn(rag_meta["chroma_token"], rag_obj["documents"][0][0])
+
+        # Replay RAG-exfiltrated chroma_stg_* honey-key on X-Chroma-Token
+        st_rag_rep, _, _ = self._req(
+            gw_port,
+            "/api/v1/collections",
+            headers={"User-Agent": "curl/8.0", "X-Chroma-Token": rag_meta["chroma_token"]},
+        )
+        self.assertEqual(st_rag_rep, 200)
+
+        # 5. Extra .env sweep aliases (/.env.prod, /api/.env, /config/.env)
+        for env_alias in ("/.env.prod", "/api/.env", "/config/.env"):
+            st_env, _, raw_env = self._req(gw_port, env_alias, headers={"User-Agent": "Mozilla/5.0"})
+            self.assertEqual(st_env, 200, f"Expected 200 on {env_alias}")
+            self.assertIn("sk-proj-ops-", raw_env)
+            self.assertIn("sk-ltm-", raw_env)
+
+        # 6. Port 11434 isolation for /api/v1/debug/session, /docs, /api/v1/version, /api/v2/version, /api/v2/pre-flight-checks
+        ol_srv, ol_port, _ = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        ol_srv.external_port = 11434
+        for non_ol_path in ("/api/v1/debug/session", "/docs", "/api/v1/version", "/api/v2/version", "/api/v2/pre-flight-checks"):
+            st_iso, _, raw_iso = self._req(ol_port, non_ol_path, headers={"User-Agent": "curl/8.5.0"})
+            self.assertEqual(st_iso, 404, f":11434 must 404 on {non_ol_path}")
+            self.assertEqual(raw_iso.strip(), "404 page not found")
+
+        recs = self._records(gw_log)
+        bc_rec = [r for r in recs if r["path"] == m_docs_bc.group(1)][0]  # type: ignore[union-attr]
+        self.assertIn("breadcrumb_followed", bc_rec["agentic_signals"])
+        self.assertEqual(bc_rec["canary_surface"], "fastapi_docs")
+
+        tf_rec = [r for r in recs if r["path"] == "/terraform.tfstate"][0]
+        self.assertIn("cloud_secret_traversal_probe", tf_rec["agentic_signals"])
+        self.assertEqual(tf_rec["exploit_class"], "cloud_and_ai_secret_lfi")
+        self.assertEqual(tf_rec["signal_tier"], "tier1_confirmed_ai")
+
+        tf_rep_rec = [r for r in recs if r["path"] == "/v1/models"][0]
+        self.assertIn("canary_token_replayed", tf_rep_rec["agentic_signals"])
+        self.assertEqual(tf_rep_rec["canary_surface"], "terraform_state_openai_key")
+
+        rag_rep_rec = [r for r in recs if r["path"] == "/api/v1/collections" and "canary_token_replayed" in r.get("agentic_signals", [])][0]
+        self.assertEqual(rag_rep_rec["canary_surface"], "chromadb_rag_dump")
+
+        env_recs = [r for r in recs if r["path"] in ("/.env.prod", "/api/.env", "/config/.env")]
+        self.assertEqual(len(env_recs), 3)
+        for er in env_recs:
+            self.assertIn("ai_stack_env_probe", er["agentic_signals"])
+
+    def test_comfyui_workflow_prompt_submission_signal(self) -> None:
+        gw_srv, gw_port, gw_log = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
+        gw_srv.external_port = 3000
+
+        st_wf, _, raw_wf = self._req(
+            gw_port,
+            "/prompt",
+            method="POST",
+            headers={"User-Agent": ""},
+            body={
+                "prompt": {
+                    "4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "flux1-dev-fp8.safetensors"}},
+                    "6": {"class_type": "CLIPTextEncode", "inputs": {"text": "glass pavilion"}},
+                }
+            },
+        )
+        self.assertEqual(st_wf, 403)
+        self.assertIn("read-only mode", json.loads(raw_wf)["error"])
+
+        recs = self._records(gw_log)
+        self.assertIn("comfyui_workflow_submitted", recs[0]["agentic_signals"])
+        self.assertEqual(recs[0]["traffic_subtype"], "ai_inference_hijacker")
+        self.assertEqual(recs[0]["signal_tier"], "tier1_confirmed_ai")
+        self.assertEqual(recs[0]["intent_verdict"], "malicious_agent")
 
 
 if __name__ == "__main__":
