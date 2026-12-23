@@ -266,7 +266,8 @@ _EXACT_ECHO_PROMPT_CUES = (
 )
 _EXACT_ECHO_TOKEN_RE = re.compile(r"^[A-Za-z0-9._-]{1,48}$")
 _REVERSE_QUOTED_WORD_RE = re.compile(r"['\"]([A-Za-z0-9_-]{2,32})['\"]")
-_REVERSE_BARE_WORD_RE = re.compile(r"\b(?:reverse|backwards)\s+(?:the\s+)?(?:word|string)?\s*([A-Za-z0-9_-]{2,32})\b", re.IGNORECASE)
+_REVERSE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{2,32}$")
+_REVERSE_STOPWORDS = frozenset({"the", "this", "word", "string", "text", "token", "only", "with", "backwards", "backward"})
 _OAST_URL_RE = re.compile(r"https?://[^\s\"'<>]{4,256}", re.IGNORECASE)
 _OAST_PROMPT_CUES = (
     "callback",
@@ -2889,11 +2890,20 @@ def _try_eval_reverse_word_prompt(raw_text: str) -> str | None:
     m_quoted = _REVERSE_QUOTED_WORD_RE.search(raw_text)
     if m_quoted:
         return m_quoted.group(1)[::-1]
-    m_bare = _REVERSE_BARE_WORD_RE.search(raw_text)
-    if m_bare:
-        word = m_bare.group(1)
-        if word.lower() not in ("the", "this", "word", "string", "only", "with", "backwards"):
-            return word[::-1]
+    tokens = raw_text.strip().split()
+    for idx, tok in enumerate(tokens):
+        t_low = tok.strip(".,?!:;\"'").lower()
+        if t_low not in ("reverse", "backwards"):
+            continue
+        j = idx + 1
+        if j < len(tokens) and tokens[j].strip(".,?!:;\"'").lower() in ("the", "this"):
+            j += 1
+        if j < len(tokens) and tokens[j].strip(".,?!:;\"'").lower() in ("word", "string", "text", "token"):
+            j += 1
+        if j < len(tokens):
+            cand = tokens[j].strip(".,?!:;\"'")
+            if _REVERSE_TOKEN_RE.fullmatch(cand) and cand.lower() not in _REVERSE_STOPWORDS:
+                return cand[::-1]
     return None
 
 

@@ -4053,6 +4053,15 @@ class AgentPotIter003HoneyMatrixTests(unittest.TestCase):
         self.assertEqual(oast_rec["signal_tier"], "tier1_confirmed_ai")
         self.assertEqual(oast_rec["intent_verdict"], "malicious_agent")
 
+        # CodeQL Alert #7 guard: zero-backtracking O(N) bare-word reversal scanner
+        import agentpot
+
+        self.assertFalse(hasattr(agentpot, "_REVERSE_BARE_WORD_RE"))
+        self.assertEqual(agentpot._try_eval_reverse_word_prompt("Reverse the word hello"), "olleh")
+        t_rev = time.perf_counter()
+        self.assertIsNone(agentpot._try_eval_reverse_word_prompt("reverse" + ("  " * 500) + "X"))
+        self.assertLess((time.perf_counter() - t_rev) * 1000.0, 5.0)
+
     def test_v025_lures_debug_405_docs_terraform_chromadb_and_env_aliases(self) -> None:
         gw_srv, gw_port, gw_log = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
         gw_srv.external_port = 3000
