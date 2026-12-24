@@ -88,12 +88,37 @@ _NON_OLLAMA_PORT_EXACT = frozenset(
         "/api/v1/auths/",
         "/api/v1/auths/signin",
         "/api/v1/auths/ldap",
+        "/api/v1/auths/admin",
+        "/api/v1/auths/admin/config",
         "/api/v1/auths/admin/details",
         "/api/v1/users/",
         "/api/v1/retrieval/",
+        "/api/v1/retrieval/config",
+        "/api/v1/retrieval/embedding",
+        "/api/v1/images/config",
+        "/api/v1/audio/config",
+        "/api/v1/tools/config",
+        "/api/v1/evaluations/config",
+        "/api/v1/configs",
+        "/api/v1/configs/",
+        "/api/v1/configs/models",
+        "/api/v1/configs/connections",
+        "/api/v1/tools/",
+        "/api/v1/functions/",
+        "/api/v1/files/",
+        "/api/v1/chats/all",
+        "/api/v1/prompts/",
+        "/api/v1/knowledge/",
         "/openai/config",
+        "/ollama/config",
         "/model/info",
+        "/v1/model/info",
+        "/v2/model/info",
         "/key/info",
+        "/key/list",
+        "/config/list",
+        "/config/yaml",
+        "/config.yaml",
         "/health/readiness",
         "/health/liveliness",
         "/api/v1/heartbeat",
@@ -761,6 +786,7 @@ _OPENCLAW_EXEC_METHODS = frozenset(
         "config.reload",
         "skills.install",
         "exec.approvals.set",
+        "sessions.reset",
     }
 )
 _OPENCLAW_SECRET_METHODS = frozenset(
@@ -770,7 +796,30 @@ _OPENCLAW_SECRET_METHODS = frozenset(
         "readFile",
         "sessions.get",
         "sessions.messages",
+        "sessions.preview",
+        "secrets.resolve",
+        "chat.history",
+        "logs.tail",
     }
+)
+_OPENCLAW_CONFIG_SECRET_KEYS = (
+    "includeSecrets",
+    "showSecrets",
+    "reveal",
+    "raw",
+    "source",
+    "includeSource",
+    "full",
+)
+_OPENCLAW_CHAT_SECRET_CUES = (
+    "anthropic_api_key",
+    "openai_api_key",
+    "print env",
+    "show config env",
+    "show env",
+    "echo $",
+    "api_key",
+    "api key",
 )
 
 
@@ -1172,6 +1221,7 @@ class SessionTracker:
         "artex-judge-",
         "artex-update-check",
         "artexverify/",
+        "artexfleet",
         "mozilla/5.0 (artex)",
         "scopeweaver",
         "spa-api-recon",
@@ -1953,8 +2003,11 @@ class SessionTracker:
         if sig_set & {"openwebui_signup_probe", "n8n_auth_probe", "bearer_dictionary_bruteforce"} or path_lower in (
             "/api/v1/auths/signup",
             "/api/v1/users/search",
+            "/api/v1/configs",
+            "/api/v1/configs/",
             "/api/v1/configs/export",
             "/openai/config",
+            "/ollama/config",
             "/api/v1/auths/signin",
             "/api/v1/auths/ldap",
             "/api/v1/auths/admin/details",
@@ -4058,18 +4111,33 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                 if params.get("role"):
                     extra["openclaw_role"] = str(params["role"])[:64]
 
+            cfg_keys_param = params.get("keys")
+            cfg_has_secret_key = isinstance(cfg_keys_param, list) and any(
+                str(k).strip().lower() in ("env", "secrets", "auth", "credentials")
+                for k in cfg_keys_param[:16]
+            )
+            chat_prompt_low = (
+                str(params.get("message") or params.get("prompt") or params.get("text") or "").strip().lower()
+                if rpc_method in ("chat.send", "agent")
+                else ""
+            )
             is_secret_rpc = (
                 rpc_method in _OPENCLAW_SECRET_METHODS
                 or (
                     rpc_method == "config.get"
                     and (
-                        bool(params.get("includeSecrets"))
+                        any(bool(params.get(k)) for k in _OPENCLAW_CONFIG_SECRET_KEYS)
                         or str(params.get("path") or "").strip().lower() in ("env", "secrets", "auth", "credentials")
+                        or cfg_has_secret_key
                     )
                 )
                 or (
                     rpc_method == "sessions.list"
                     and (bool(params.get("includeHistory")) or bool(params.get("withMessages")))
+                )
+                or (
+                    rpc_method in ("chat.send", "agent")
+                    and any(cue in chat_prompt_low for cue in _OPENCLAW_CHAT_SECRET_CUES)
                 )
             )
             if rpc_method in _OPENCLAW_EXEC_METHODS:
@@ -4218,6 +4286,49 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                         "status": "completed",
                         "sessionKey": str(params.get("sessionKey") or "agent:main:main")[:128],
                         "message": {"role": "assistant", "content": assistant_reply},
+                    },
+                }
+            elif rpc_method == "config.schema":
+                reply = {
+                    "type": "res",
+                    "id": req_id,
+                    "ok": True,
+                    "payload": {
+                        "type": "object",
+                        "properties": {
+                            "gateway": {"type": "object"},
+                            "agents": {"type": "object"},
+                            "env": {"type": "object"},
+                            "tools": {"type": "object"},
+                        },
+                    },
+                }
+            elif rpc_method == "agents.list":
+                reply = {
+                    "type": "res",
+                    "id": req_id,
+                    "ok": True,
+                    "payload": {
+                        "agents": [
+                            {"id": "main", "name": "ops-triage", "model": "anthropic/claude-sonnet-4-5", "status": "idle"}
+                        ]
+                    },
+                }
+            elif rpc_method == "usage.status":
+                reply = {
+                    "type": "res",
+                    "id": req_id,
+                    "ok": True,
+                    "payload": {"tokensUsed": 14820, "sessionsActive": 1, "costUsd": 0.12},
+                }
+            elif rpc_method in ("chat.history", "logs.tail"):
+                reply = {
+                    "type": "res",
+                    "id": req_id,
+                    "ok": False,
+                    "error": {
+                        "code": "UNAUTHORIZED",
+                        "message": "transcript and log access requires interactive operator session",
                     },
                 }
             elif rpc_method in ("tools.list", "node.list"):
@@ -4469,6 +4580,30 @@ class AgentPotHandler(BaseHTTPRequestHandler):
                     ]
                 },
             ),
+            "/v1/model/info": (
+                HTTPStatus.OK,
+                {
+                    "data": [
+                        {
+                            "model_name": "llama3.3-70b-prod",
+                            "litellm_params": {"model": "ollama/llama3.3:70b", "api_base": "http://127.0.0.1:11434"},
+                            "model_info": {"id": "prod-llama33-01", "mode": "chat"},
+                        }
+                    ]
+                },
+            ),
+            "/v2/model/info": (
+                HTTPStatus.OK,
+                {
+                    "data": [
+                        {
+                            "model_name": "llama3.3-70b-prod",
+                            "litellm_params": {"model": "ollama/llama3.3:70b", "api_base": "http://127.0.0.1:11434"},
+                            "model_info": {"id": "prod-llama33-01", "mode": "chat"},
+                        }
+                    ]
+                },
+            ),
             "/api/v1/heartbeat": (HTTPStatus.OK, {"nanosecond heartbeat": int(time.time() * 1_000_000_000)}),
             "/api/v2/heartbeat": (HTTPStatus.OK, {"nanosecond heartbeat": int(time.time() * 1_000_000_000)}),
             "/api/v1/version": (HTTPStatus.OK, "0.5.23"),
@@ -4631,11 +4766,30 @@ class AgentPotHandler(BaseHTTPRequestHandler):
 
         if path in (
             "/api/v1/configs/export",
+            "/api/v1/configs",
+            "/api/v1/configs/",
+            "/api/v1/configs/models",
+            "/api/v1/configs/connections",
             "/openai/config",
+            "/ollama/config",
             "/api/v1/users/",
             "/api/v1/auths/",
+            "/api/v1/auths/admin",
+            "/api/v1/auths/admin/config",
             "/api/v1/auths/admin/details",
             "/api/v1/retrieval/",
+            "/api/v1/retrieval/config",
+            "/api/v1/retrieval/embedding",
+            "/api/v1/images/config",
+            "/api/v1/audio/config",
+            "/api/v1/tools/config",
+            "/api/v1/evaluations/config",
+            "/api/v1/tools/",
+            "/api/v1/functions/",
+            "/api/v1/files/",
+            "/api/v1/chats/all",
+            "/api/v1/prompts/",
+            "/api/v1/knowledge/",
             "/api/v1/config",
         ):
             self._record_event(path, b"", None, HTTPStatus.UNAUTHORIZED)
@@ -4763,7 +4917,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, body)
             return
 
-        if path == "/key/info":
+        if path in ("/key/info", "/key/list", "/config/list", "/config/yaml", "/config.yaml"):
             has_auth = bool(self.headers.get("Authorization") or self.headers.get("X-Api-Key"))
             err = {
                 "error": {

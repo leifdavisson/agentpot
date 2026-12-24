@@ -6,6 +6,18 @@ All notable changes to **AgentPot** are documented in this file. Formats follow 
 
 ---
 
+## [v0.2.6] - 2026-12-24
+
+### Added
+- **[OpenClaw](https://openclaw.ai/) WebSocket RPC & Prompt-Exfil Upgrades:** Expanded `config.get` secret-flag detection (`reveal`, `raw`, `source`, `includeSource`, `showSecrets`, `full`, `keys: ["env"]`), added `secrets.resolve`, `chat.history`, `sessions.preview`, and `logs.tail` to `_OPENCLAW_SECRET_METHODS` (`openclaw_secret_probe`) and `sessions.reset` to `_OPENCLAW_EXEC_METHODS` (`openclaw_exec_probe`), added clean read-only responses for `config.schema`, `agents.list`, and `usage.status`, and flagged `chat.send` / `agent` secret-exfiltration prompts (`ANTHROPIC_API_KEY`, `print env`, `show config env`, `echo $`).
+- **[Open WebUI](https://openwebui.com/) Admin & Config Enumeration Routes (`401`):** Added authentic `401 {"detail": "Not authenticated"}` responses on `/api/v1/{retrieval/config,retrieval/embedding,images/config,audio/config,tools/config,evaluations/config}`, `/api/v1/configs`, `/api/v1/configs/{,models,connections}`, `/ollama/config`, `/api/v1/{tools,functions,files,prompts,knowledge}/`, `/api/v1/chats/all`, and `/api/v1/auths/admin{,/config}` (with `:11434` [Ollama](https://ollama.com/) isolation and updated [Suricata](https://suricata.io/) rule `SID 9100022` `rev:2`).
+- **[LiteLLM](https://github.com/BerriAI/litellm) Config/Key-List Enumeration & `ArtexFleet` UA Indicator:** Aliased `/v1/model/info` and `/v2/model/info` to `/model/info` (`200`), added authentic LiteLLM `401` `authentication_error` traps on `/key/list`, `/config/list`, `/config/yaml`, and `/config.yaml` (`:11434` isolated), and added `artexfleet` to `_OFFENSIVE_UA_TOKENS` and [Suricata](https://suricata.io/) rule `SID 9100015` `rev:2` (preserving the `SmartExplorer` negative control). Expanded unit test suite to **`80` tests**.
+
+### Fixed
+- **[Elastic Logstash](https://www.elastic.co/logstash) `50 MiB` Rollover Deduplication:** Removed `agentpot.json.1` from `tpot-integration/logstash_agentpot.conf` `path` (relying on inode-based `.sincedb_agentpot` tracking on `agentpot.json`), preventing full-file re-ingestion of rolled `50 MiB` logs after rotation/reboot.
+
+---
+
 ## [v0.2.5] - 2026-12-23
 
 ### Added
