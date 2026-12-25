@@ -423,6 +423,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
     <header class="nav-bar">
       <div class="brand"><span>[</span>AGENTPOT<span>]</span> // ZERO-HACK-BACK HONEYPOT</div>
       <nav class="nav-links" aria-label="Primary">
+        <a href="research/">Field Study (19d)</a>
         <a href="#surfaces">Decoy Surfaces</a>
         <a href="#quickstart">Quickstart</a>
         <a href="#taxonomy">Telemetry</a>
@@ -446,6 +447,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
           </p>
           <div class="cta-row">
             <a class="btn btn-primary" href="https://github.com/leifdavisson/agentpot">★ View Source on GitHub</a>
+            <a class="btn btn-ghost" href="research/">📊 19-Day Field Study (Plain &amp; Technical)</a>
             <a class="btn btn-kofi" href="https://ko-fi.com/leifdavisson" target="_blank" rel="noopener">♥ Sponsor on Ko-fi</a>
             <a class="btn btn-ghost" href="llms.txt">🤖 Read /llms.txt</a>
           </div>
@@ -483,6 +485,27 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   "attacker_persona": "autonomous_ai_agent",
   "canary_surface": "mcp_env_breadcrumb"
 }</pre>
+        </div>
+      </section>
+
+      <section id="research">
+        <h2>00 // 18.7-DAY EMPIRICAL FIELD STUDY (43,805 WAN EVENTS · 1,481 PUBLIC IPs)</h2>
+        <div class="grid-3">
+          <article class="card">
+            <h3>1. Plain-English Walkthrough</h3>
+            <p>Written for security students and Blue Teams: walks step-by-step through how we cleaned 46,163 raw logs, avoided 3 measurement traps, correlated co-hosted T-Pot sensors &amp; wire telemetry, and pivoted across 7 threat-intel feeds.</p>
+            <div class="tag-list"><a class="tag" href="research/">Read Web Guide →</a><a class="tag" href="research/plain-english.md">Raw .md</a></div>
+          </article>
+          <article class="card">
+            <h3>2. Technical &amp; Empirical Paper</h3>
+            <p>Full methodology, AI-port exclusivity formula (<code>95.2%</code> vs. <code>0.0%</code> Censys control), MITRE ATLAS &amp; OWASP LLM 2025 taxonomy, 7-vendor blind-spot matrix, and <code>CVE-2026-48710</code> + <code>CVE-2026-42271</code> wire trace.</p>
+            <div class="tag-list"><a class="tag" href="research/technical.html">Read Technical Paper →</a><a class="tag" href="research/technical.md">Raw .md</a></div>
+          </article>
+          <article class="card">
+            <h3>Key Empirical Findings</h3>
+            <p>Caught LiteLLM <code>CVE-2026-42271</code> <strong>20h 53m before</strong> ThreatFox, uncovered an unlisted <code>ARTEX</code> (<code>:9090</code>) controller + 3 <code>:8787</code> peers, and proved top MCP tool-calling agents score <code>0/92</code> on VirusTotal &amp; <code>404</code> in GreyNoise.</p>
+            <div class="tag-list"><span class="tag">0% ASM False Positives</span><span class="tag">GNU AGPLv3</span></div>
+          </article>
         </div>
       </section>
 

@@ -14,6 +14,8 @@ AgentPot gives Blue Teams empirical visibility into LLMjackers, credential harve
 ## Documentation
 
 - [Project Homepage](https://leifdavisson.github.io/agentpot/): Interactive telemetry preview, emulated AI surfaces, and deployment overview.
+- [19-Day Empirical Study — Plain-English Walkthrough](https://leifdavisson.github.io/agentpot/research/plain-english.md): Step-by-step graduate detective guide explaining how 43,805 WAN events across 1,481 public IPs were cleaned, correlated across co-hosted T-Pot sensors, and verified across 7 threat-intel feeds.
+- [19-Day Empirical Study — Technical & Empirical Paper](https://leifdavisson.github.io/agentpot/research/technical.md): Full methodology, AI-port exclusivity analysis (`95.2%` vs. `0.0%` Censys control), MITRE ATLAS & OWASP LLM 2025 taxonomy, 7-vendor blind-spot matrix, and `CVE-2026-48710` + `CVE-2026-42271` wire trace.
 - [GitHub Repository & README](https://github.com/leifdavisson/agentpot/blob/main/README.md): CLI flags, environment variables, JSONL telemetry schema, and T-Pot port 3000 conflict guidance.
 - [Architecture & Pipeline Invariants (AGENTS.md)](https://github.com/leifdavisson/agentpot/blob/main/AGENTS.md): Security boundaries, Kibana KQL trust invariants, and contributor verification gates.
 - [T-Pot Deployment & Upstream Handoff (HANDOFF.md)](https://github.com/leifdavisson/agentpot/blob/main/HANDOFF.md): Host integration steps for Telekom Security T-Pot, Logstash, Kibana (26 panels), and Suricata (`SID 9100001-9100026`).
