@@ -6,6 +6,15 @@ All notable changes to **AgentPot** are documented in this file. Formats follow 
 
 ---
 
+## [v0.2.8] - 2026-12-29
+
+### Added
+- **Claude Code, Cursor, Antigravity-IDE, Gemini, Atomic-Agent & [Crush](https://github.com/charmbracelet/crush) `404` Trap Coverage:** Added `endswith`-aware honey-token traps for `/.claude/credentials.json` (dotless filename variant), `/.claude/settings.local.json`, `/claude-code/managed-settings.json`, `/.claude.json`, LFI-prefixed `/.claude/settings.json` and `/.cursor/mcp.json`/`/.vscode/mcp.json`, `antigravity-ide/plugin_data/*/token.json` (`gdocs`/`drive`), `/gemini-cli/system-defaults.json`, `/.gemini/.env`, `/.atomic-agent/.env`, and `/crush/crush.json`; added direct non-`../` `cloud_secret_traversal_probe` classification (`404`) for `/proc/self/environ`, `/proc/1/environ`, and `/var/run/secrets/kubernetes.io/serviceaccount/token`; and updated [Suricata](https://suricata.io/) `SID 9100011` (`rev:3`).
+- **[LiteLLM](https://github.com/BerriAI/litellm), [n8n](https://n8n.io/), [Stable Diffusion WebUI](https://github.com/AUTOMATIC1111/stable-diffusion-webui) & MCP `resources/read` LFI Coverage:** Added LiteLLM `/user/info` (`401`, `HEAD` parity), `/routes` (`401`), `/public/model_hub/info` (`200`), `/health/liveness` (`200`), and `/.well-known/litellm-ui-config` (`200`); added n8n `/rest/active-workflows`, `/rest/executions`, `/rest/user`, `/rest/owner/setup`, `/rest/oauth2-credential`, `/rest/aiAssistant/settings` (`401`) and `/rest/auth/login` (`401`, `n8n_auth_probe`, `SID 9100020` `rev:2`); promoted `/sdapi/v1/cmd-flags` probes to `tier2_ai_targeted` (`:11434` isolated); and added MCP `resources/read` URI traversal detection (`mcp_resource_lfi_probe`, `SID 9100036`) for `file://`, `../`, and `/etc/passwd` URIs.
+- **LLM Short-Liveness, Colon-Less Echo, Secret-Exfil, Chat-UI Title & Spanish Bogus-Model Refinements:** Added `"Say OK"`, `"Say hello"`, `"Di hola..."` liveness triggers; extended `_try_eval_exact_echo_prompt` with $O(N)$ colon-less (`reply exactly <TOKEN>`) and Spanish (`Di: <TOKEN>`) exact-echo handling; added passive `secret_exfil_prompt_probe` classification for environment/secret-dump prompt injections and `ui_title_summary_probe` for live chat-UI auto-titlers; and added `"inventad"` / `"no-such"` sentinels to `_BOGUS_MODEL_SENTINELS`. Expanded the unit test suite to **`90` tests** and regenerated [Elastic Kibana](https://www.elastic.co/kibana) `p-ag-signals`.
+
+---
+
 ## [v0.2.7] - 2026-12-29
 
 ### Added

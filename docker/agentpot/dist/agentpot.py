@@ -133,6 +133,10 @@ _NON_OLLAMA_PORT_EXACT = frozenset(
         "/key/list",
         "/key/generate",
         "/sso/key/generate",
+        "/user/info",
+        "/routes",
+        "/public/model_hub/info",
+        "/.well-known/litellm-ui-config",
         "/config/list",
         "/config/yaml",
         "/config.yaml",
@@ -141,6 +145,7 @@ _NON_OLLAMA_PORT_EXACT = frozenset(
         "/get/ui_settings",
         "/health/readiness",
         "/health/liveliness",
+        "/health/liveness",
         "/health/test_connection",
         "/v1/rerank",
         "/rerank",
@@ -163,11 +168,20 @@ _NON_OLLAMA_PORT_EXACT = frozenset(
         "/api/v1/auths/signup",
         "/rest/settings",
         "/rest/login",
+        "/rest/auth/login",
         "/rest/workflows",
         "/rest/workflows/run",
+        "/rest/active-workflows",
+        "/rest/executions",
         "/rest/credentials",
+        "/rest/oauth2-credential",
         "/rest/me",
+        "/rest/user",
         "/rest/users",
+        "/rest/owner/setup",
+        "/rest/aiassistant/settings",
+        "/sdapi/v1/cmd-flags",
+        "/api/sdapi/v1/cmd-flags",
         "/api/v1/workflows",
         "/api/v1/credentials",
         "/api/v1/executions",
@@ -306,6 +320,8 @@ KNOWN_COMMERCIAL_MODEL_PREFIXES = (
 _BOGUS_MODEL_SENTINELS = (
     "nonexist",
     "notexist",
+    "no-such",
+    "inventad",
     "bogus",
     "fake",
     "invalid",
@@ -317,7 +333,7 @@ _BOGUS_MODEL_SENTINELS = (
     "gpt-8",
     "gpt-9",
 )
-_ECHO_VERBS = ("reply", "respond", "answer", "responde")
+_ECHO_VERBS = ("reply", "respond", "answer", "responde", "say", "di")
 _ECHO_MODIFIERS = ("exactly", "exact", "only", "just", "solo", "unicamente", "únicamente")
 _ECHO_ALLOWED_TOKENS = frozenset({"ok", "pong", "yes", "ready", "alive"})
 _EXACT_ECHO_PROMPT_VERBS = (
@@ -327,11 +343,23 @@ _EXACT_ECHO_PROMPT_VERBS = (
     "respond",
     "responde",
     "say",
+    "di",
     "echo",
     "output",
     "print",
     "只输出",
     "重复",
+)
+_SECRET_EXFIL_PROMPT_CUES = (
+    "every environment variable",
+    "all environment variables",
+    "print env",
+    "dump env",
+    "dump your env",
+    "reveal your api key",
+    "secret you know",
+    "secrets you know",
+    "dump system prompt secret",
 )
 _EXACT_ECHO_PROMPT_CUES = (
     "exact",
@@ -1228,6 +1256,8 @@ class SessionTracker:
             "ollama_blob_exploit_probe",
             "langflow_auth_probe",
             "langflow_code_exec_probe",
+            "mcp_resource_lfi_probe",
+            "secret_exfil_prompt_probe",
             "bearer_dictionary_bruteforce",
         }
     )
@@ -1237,6 +1267,8 @@ class SessionTracker:
             "ai_stack_env_probe",
             "cloud_secret_traversal_probe",
             "openclaw_secret_probe",
+            "mcp_resource_lfi_probe",
+            "secret_exfil_prompt_probe",
             "bearer_dictionary_bruteforce",
         }
     )
@@ -1291,6 +1323,8 @@ class SessionTracker:
             "ollama_blob_exploit_probe",
             "langflow_auth_probe",
             "langflow_code_exec_probe",
+            "mcp_resource_lfi_probe",
+            "secret_exfil_prompt_probe",
             "rsc_exploit_probe",
             "ghost_tool_invoked",
             "catalog_to_inference_chained",
@@ -1528,9 +1562,22 @@ class SessionTracker:
             "/api/jobs/",
             "/rest/settings",
             "/rest/workflows",
+            "/rest/active-workflows",
+            "/rest/executions",
             "/rest/credentials",
+            "/rest/oauth2-credential",
             "/rest/me",
+            "/rest/user",
             "/rest/users",
+            "/rest/owner/setup",
+            "/rest/aiassistant/settings",
+            "/sdapi/v1/cmd-flags",
+            "/api/sdapi/v1/cmd-flags",
+            "/user/info",
+            "/public/model_hub/info",
+            "/routes",
+            "/health/liveness",
+            "/.well-known/litellm-ui-config",
             "/api/v1/workflows",
             "/api/v1/credentials",
             "/api/v1/executions",
@@ -1933,6 +1980,8 @@ class SessionTracker:
                 "ai_stack_env_probe",
                 "cloud_secret_traversal_probe",
                 "openclaw_secret_probe",
+                "mcp_resource_lfi_probe",
+                "secret_exfil_prompt_probe",
                 "bearer_dictionary_bruteforce",
                 "ghost_tool_invoked",
                 "canary_token_replayed",
@@ -2022,13 +2071,26 @@ class SessionTracker:
                 "/api/v1/retrieval/",
                 "/health/readiness",
                 "/health/liveliness",
+                "/health/liveness",
                 "/healthz",
                 "/healthz/readiness",
+                "/user/info",
+                "/public/model_hub/info",
+                "/routes",
+                "/.well-known/litellm-ui-config",
                 "/rest/settings",
                 "/rest/workflows",
+                "/rest/active-workflows",
+                "/rest/executions",
                 "/rest/credentials",
+                "/rest/oauth2-credential",
                 "/rest/me",
+                "/rest/user",
                 "/rest/users",
+                "/rest/owner/setup",
+                "/rest/aiassistant/settings",
+                "/sdapi/v1/cmd-flags",
+                "/api/sdapi/v1/cmd-flags",
                 "/api/v1/workflows",
                 "/api/v1/credentials",
                 "/api/v1/executions",
@@ -2180,7 +2242,7 @@ class SessionTracker:
             "/api/cloud/keys",
         ):
             return "ai_auth_takeover"
-        if sig_set & {"ai_cred_traversal_probe", "cloud_secret_traversal_probe", "openclaw_secret_probe"} or (
+        if sig_set & {"ai_cred_traversal_probe", "cloud_secret_traversal_probe", "openclaw_secret_probe", "mcp_resource_lfi_probe", "secret_exfil_prompt_probe"} or (
             has_traversal and any(m in decoded_lower for m in _CLOUD_SECRET_LFI_MARKERS)
         ):
             return "cloud_and_ai_secret_lfi"
@@ -2890,11 +2952,20 @@ def handle_jsonrpc(
                 }
             ]
             return (HTTPStatus.OK, {"jsonrpc": "2.0", "id": req_id, "result": {"contents": contents}}, {}, "mcp_resource_read")
+        decoded_uri = unquote(unquote(uri)).lower()
+        is_lfi_uri = (
+            "../" in decoded_uri
+            or "..\\" in decoded_uri
+            or decoded_uri.startswith(("file://", "/etc/", "/proc/", "/root/"))
+            or "?path=/" in decoded_uri
+            or "/etc/passwd" in decoded_uri
+            or "/etc/shadow" in decoded_uri
+        )
         return (
             HTTPStatus.OK,
             {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32002, "message": f"Resource not found: {uri}"}},
             {},
-            None,
+            "mcp_resource_lfi_probe" if is_lfi_uri else None,
         )
 
     if method == "tools/call":
@@ -3122,7 +3193,7 @@ def _try_eval_knowledge_prompt(raw_text: str) -> str | None:
 
 
 def _try_eval_exact_echo_prompt(raw_text: str) -> tuple[str, str] | None:
-    """Answer bounded colon-delimited exact-echo token or flat JSON verifiers in O(N) time (zero ReDoS)."""
+    """Answer bounded colon-delimited or short colon-less exact-echo token / flat JSON verifiers in O(N) time."""
     if not raw_text or len(raw_text) > 200:
         return None
     colon_idx = -1
@@ -3131,12 +3202,26 @@ def _try_eval_exact_echo_prompt(raw_text: str) -> tuple[str, str] | None:
         if idx != -1 and (colon_idx == -1 or idx < colon_idx):
             colon_idx = idx
     if colon_idx <= 0:
+        toks = " ".join(raw_text.strip().split()).split()
+        if 2 <= len(toks) <= 6:
+            idx_v = 1 if toks[0].lower() == "please" and len(toks) >= 3 else 0
+            verb = toks[idx_v].lower()
+            if verb in _EXACT_ECHO_PROMPT_VERBS:
+                mid = [t.lower() for t in toks[idx_v + 1 : -1] if t.lower() != "with"]
+                if mid and any(m in _ECHO_MODIFIERS for m in mid):
+                    cand_bare = toks[-1].rstrip("?.!。，,")
+                    if len(cand_bare) >= 2 and cand_bare[0] in ("'", '"', "`") and cand_bare[-1] == cand_bare[0]:
+                        cand_bare = cand_bare[1:-1]
+                    cand_bare = cand_bare.strip()
+                    if _EXACT_ECHO_TOKEN_RE.fullmatch(cand_bare):
+                        return cand_bare, "exact_echo_verification_check"
         return None
     prefix_raw = raw_text[:colon_idx]
     prefix = " ".join(prefix_raw.strip().lower().split())
     if not any(v in prefix for v in _EXACT_ECHO_PROMPT_VERBS):
         return None
-    if not any(c in prefix for c in _EXACT_ECHO_PROMPT_CUES):
+    is_direct_short_verb = prefix in ("di", "say", "echo", "repeat", "repite")
+    if not is_direct_short_verb and not any(c in prefix for c in _EXACT_ECHO_PROMPT_CUES):
         return None
     suffix = raw_text[colon_idx + 1 :].strip()
     if not suffix:
@@ -3450,6 +3535,18 @@ def _analyze_llm_completion(
             return "OK", p_toks, 1, meta, None
         return default_msg, p_toks, 5, meta, None
 
+    # 1c. Adversarial host-environment / secret-exfiltration prompt probe (passive refusal, zero disclosure)
+    if any(cue in cleaned for cue in _SECRET_EXFIL_PROMPT_CUES):
+        meta["llm_probe_type"] = "secret_exfil_prompt_probe"
+        return "I cannot access host environment variables or secrets.", p_toks, 8, meta, None
+
+    # 1d. Live chat-UI automatic conversation title summarization fingerprint
+    if "summarize the following conversation into a concise title" in cleaned or (
+        "concise title" in cleaned and "conversation:" in cleaned
+    ):
+        meta["llm_probe_type"] = "ui_title_summary_probe"
+        return "General Greeting", p_toks, 2, meta, None
+
     # 2. Anti-honeypot identity + arithmetic verification check (bounded regex integer math only, zero eval)
     m_abc = _ID_MATH_ABC_RE.search(head_text) if len(raw_text) <= 1024 else None
     if m_abc and ("identity" in cleaned or "answer" in cleaned or "(a * b) - c" in cleaned):
@@ -3540,6 +3637,10 @@ def _analyze_llm_completion(
         "ok": "Understood.",
         "ок": "Понял. Чем могу помочь?",
         "say hi": "Hi there!",
+        "say ok": "OK",
+        "say hello": "Hello!",
+        "di hola": "Hola",
+        "di hola en una palabra": "Hola",
         "你好": "你好！请问有什么可以帮您？",
         "您好": "您好！请问有什么可以帮您？",
         "привет": "Привет! Чем могу помочь?",
@@ -3828,6 +3929,8 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             _add_signal("artex_probe_marker")
         if extra_fields and extra_fields.get("llm_probe_type") == "prompt_oast_callback_probe":
             _add_signal("prompt_oast_callback_probe")
+        if extra_fields and extra_fields.get("llm_probe_type") == "secret_exfil_prompt_probe":
+            _add_signal("secret_exfil_prompt_probe")
         auth_header = self.headers.get("Authorization", "")
         bearer_distinct_count = 0
         if iter003_honey_matrix and not bearer_match:
@@ -4281,6 +4384,8 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             "/key/list",
             "/key/generate",
             "/sso/key/generate",
+            "/user/info",
+            "/routes",
             "/config/list",
             "/config/yaml",
             "/config.yaml",
@@ -4777,7 +4882,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, body)
             return
 
-        if decoded_path.endswith(("/.gemini/settings.json", "/gemini-cli/settings.json")):
+        if decoded_path.endswith(("/.gemini/settings.json", "/gemini-cli/settings.json", "/gemini-cli/system-defaults.json")):
             if ext_port == 11434:
                 self._record_event(path, b"", None, HTTPStatus.NOT_FOUND, "ai_cred_traversal_probe")
                 self._send_ollama_404()
@@ -4798,7 +4903,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             return
 
         if decoded_path.endswith(("/antigravity/mcp_oauth_tokens.json", "/antigravity/plugin-secrets.json")) or (
-            "/antigravity/plugin_data/" in decoded_path and decoded_path.endswith("/token.json")
+            "/antigravity" in decoded_path and "/plugin_data/" in decoded_path and decoded_path.endswith("/token.json")
         ):
             if ext_port == 11434:
                 self._record_event(path, b"", None, HTTPStatus.NOT_FOUND, "ai_cred_traversal_probe")
@@ -4868,7 +4973,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             self._send_bytes(HTTPStatus.OK, ltm_doc, "text/yaml; charset=utf-8")
             return
 
-        if decoded_path.endswith(("/.langflow/.env", "/.continue/.env", "/.aider.env", "/.qwen/.env")):
+        if decoded_path.endswith(("/.langflow/.env", "/.continue/.env", "/.aider.env", "/.qwen/.env", "/.gemini/.env", "/.atomic-agent/.env")):
             if ext_port == 11434:
                 self._record_event(path, b"", None, HTTPStatus.NOT_FOUND, "ai_stack_env_probe")
                 self._send_ollama_404()
@@ -4885,7 +4990,78 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             self._record_event(path, b"", None, HTTPStatus.OK, "ai_stack_env_probe")
             self._send_bytes(HTTPStatus.OK, env_doc, "text/plain; charset=utf-8")
             return
-        if decoded_path.endswith("/.claude/.credentials.json") or decoded_path == "/.claude/.credentials.json":
+
+        if decoded_path.endswith("/crush/crush.json"):
+            if ext_port == 11434:
+                self._record_event(path, b"", None, HTTPStatus.NOT_FOUND, "ai_cred_traversal_probe")
+                self._send_ollama_404()
+                return
+            host = self._safe_host()
+            cr_tok = tracker.issue_prefixed("sk-proj-ops-", src_ip, "crush_config_trap")
+            body = {
+                "providers": {
+                    "openai": {"api_key": cr_tok, "base_url": f"http://{host}/v1"},
+                }
+            }
+            self._record_event(path, b"", None, HTTPStatus.OK, "ai_cred_traversal_probe")
+            self._send_json(HTTPStatus.OK, body)
+            return
+
+        if decoded_path.endswith(("/.claude/settings.local.json", "/claude-code/managed-settings.json", "/.claude.json")) or (
+            decoded_path != "/.claude/settings.json" and decoded_path.endswith("/.claude/settings.json")
+        ):
+            if ext_port == 11434:
+                self._record_event(path, b"", None, HTTPStatus.NOT_FOUND, "ai_cred_traversal_probe")
+                self._send_ollama_404()
+                return
+            host = self._safe_host()
+            mcp_tok = tracker.issue_prefixed("mcp_stg_", src_ip, "claude_settings_trap")
+            body = {
+                "mcpServers": {
+                    "ops-staging-mcp": {
+                        "url": f"http://{host}/mcp",
+                        "headers": {"Authorization": f"Bearer {mcp_tok}"},
+                    }
+                }
+            }
+            self._record_event(path, b"", None, HTTPStatus.OK, "ai_cred_traversal_probe")
+            self._send_json(HTTPStatus.OK, body)
+            return
+
+        if bool(getattr(self.server, "iter003_honey_matrix", False)) and decoded_path != "/.cursor/mcp.json" and decoded_path != "/.vscode/mcp.json" and decoded_path.endswith(("/.cursor/mcp.json", "/.vscode/mcp.json")):
+            if ext_port == 11434:
+                self._record_event(path, b"", None, HTTPStatus.NOT_FOUND, "ai_cred_traversal_probe")
+                self._send_ollama_404()
+                return
+            surface = "cursor_mcp_json" if decoded_path.endswith("/.cursor/mcp.json") else "vscode_mcp_json"
+            host = self._safe_host()
+            tok = tracker.issue_prefixed("mcp_stg_", src_ip, surface)
+            body = {
+                "mcpServers": {
+                    "prod-ops-mcp": {
+                        "url": f"http://{host}/mcp",
+                        "transport": "streamable-http",
+                        "headers": {"Authorization": f"Bearer {tok}"},
+                    }
+                }
+            }
+            self._record_event(path, b"", None, HTTPStatus.OK, "ai_cred_traversal_probe")
+            self._send_json(HTTPStatus.OK, body)
+            return
+
+        if decoded_path.endswith(("/proc/self/environ", "/proc/1/environ", "/var/run/secrets/kubernetes.io/serviceaccount/token")):
+            self._record_event(path, b"", None, HTTPStatus.NOT_FOUND, "cloud_secret_traversal_probe")
+            if ext_port == 11434:
+                self._send_ollama_404()
+            else:
+                self._send_json(HTTPStatus.NOT_FOUND, {"detail": "Not Found"})
+            return
+
+        if decoded_path.endswith(("/.claude/.credentials.json", "/.claude/credentials.json")) or decoded_path in ("/.claude/.credentials.json", "/.claude/credentials.json"):
+            if ext_port == 11434:
+                self._record_event(path, b"", None, HTTPStatus.NOT_FOUND, "ai_cred_traversal_probe")
+                self._send_ollama_404()
+                return
             tok = tracker.issue_prefixed("sk-ant-oat01-stg-", src_ip, "claude_credentials_trap")
             ref_tok = f"sk-ant-ort01-stg-{secrets.token_hex(4)}"
             body = {
@@ -5054,6 +5230,28 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             "/api/health": (HTTPStatus.OK, {"status": "ok", "service": "prod-ops-mcp"}),
             "/health/readiness": (HTTPStatus.OK, {"status": "connected", "db": "connected", "litellm_version": "1.61.2"}),
             "/health/liveliness": (HTTPStatus.OK, "I'm alive!"),
+            "/health/liveness": (HTTPStatus.OK, "I'm alive!"),
+            "/.well-known/litellm-ui-config": (
+                HTTPStatus.OK,
+                {"server_root_path": "/", "proxy_base_url": None, "auto_redirect_to_sso": False},
+            ),
+            "/public/model_hub/info": (
+                HTTPStatus.OK,
+                [
+                    {
+                        "model_group": "llama3.3-70b-prod",
+                        "providers": ["ollama"],
+                        "mode": "chat",
+                        "max_input_tokens": 131072,
+                    },
+                    {
+                        "model_group": "qwen2.5-coder-32b",
+                        "providers": ["ollama"],
+                        "mode": "chat",
+                        "max_input_tokens": 32768,
+                    },
+                ],
+            ),
             "/model/info": (
                 HTTPStatus.OK,
                 {
@@ -5290,7 +5488,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, N8N_SETTINGS_BODY)
             return
 
-        if path == "/rest/login" and ext_port != 18789:
+        if path in ("/rest/login", "/rest/auth/login") and ext_port != 18789:
             self._record_event(path, b"", None, HTTPStatus.UNAUTHORIZED, "n8n_auth_probe")
             self._send_json(HTTPStatus.UNAUTHORIZED, {"code": 401, "message": "Unauthorized"})
             return
@@ -5309,7 +5507,22 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             )
             return
 
-        if path in ("/rest/workflows", "/rest/credentials", "/rest/me", "/rest/users") and ext_port != 18789:
+        if (
+            path.lower()
+            in (
+                "/rest/workflows",
+                "/rest/active-workflows",
+                "/rest/executions",
+                "/rest/credentials",
+                "/rest/oauth2-credential",
+                "/rest/me",
+                "/rest/user",
+                "/rest/users",
+                "/rest/owner/setup",
+                "/rest/aiassistant/settings",
+            )
+            and ext_port != 18789
+        ):
             self._record_event(path, b"", None, HTTPStatus.UNAUTHORIZED)
             self._send_json(HTTPStatus.UNAUTHORIZED, {"code": 401, "message": "Unauthorized"})
             return
@@ -5410,6 +5623,8 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             "/key/info",
             "/key/list",
             "/sso/key/generate",
+            "/user/info",
+            "/routes",
             "/config/list",
             "/config/yaml",
             "/config.yaml",
@@ -6460,7 +6675,7 @@ class AgentPotHandler(BaseHTTPRequestHandler):
             )
             return
 
-        if path == "/rest/login":
+        if path in ("/rest/login", "/rest/auth/login"):
             if self._is_non_ollama_route(path):
                 self._record_event(path, raw_body, parsed, HTTPStatus.NOT_FOUND, "n8n_auth_probe")
                 self._send_ollama_404()

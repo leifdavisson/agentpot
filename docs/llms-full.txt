@@ -45,5 +45,5 @@ Every event emits `type: "AgentPot"` with `.keyword`-safe `<= 256`-char bounds o
 
 - `logstash_agentpot.conf`: Persistent `sincedb_path => "/data/agentpot/log/.sincedb_agentpot"`, renames `headers` -> `http_headers`.
 - `kibana_agentpot_dashboard.ndjson`: 26-panel Kibana dashboard generated deterministically by `build_kibana_agentpot_dashboard.py` with RFC 1918 / loopback WAN filtering.
-- `suricata_agentic.rules`: Validated Suricata 8 IDS rules (`SID 9100001–9100035`).
+- `suricata_agentic.rules`: Validated Suricata 8 IDS rules (`SID 9100001–9100036`).
 - `honeyaml_ai_routes.yml`: Static fallback decoys when Honeyaml retains port `3000`.

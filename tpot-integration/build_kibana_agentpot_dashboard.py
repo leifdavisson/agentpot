@@ -526,14 +526,14 @@ def build_agentpot_dashboard() -> dict:
                 "breadcrumb_followed or header_escalation_solved or hint_followed_read_config or "
                 "hint_followed_sql_schema or rag_collection_queried or canary_token_replayed or "
                 "canary_cross_ip_replayed or robots_disallow_violated or self_identified_mcp_tool or "
-                "self_identified_http_session or ghost_tool_invoked or mcp_resource_read or mcp_prompt_read or "
+                "self_identified_http_session or ghost_tool_invoked or mcp_resource_read or mcp_prompt_read or mcp_resource_lfi_probe or "
                 "catalog_to_inference_chained or comfyui_workflow_submitted or "
                 "litellm_transform_ssrf_probe or litellm_mcp_rce_probe or litellm_guardrail_rce_probe or litellm_key_probe or "
                 "openwebui_code_exec_probe or openwebui_signup_probe or triton_model_load_probe or "
                 "n8n_auth_probe or n8n_workflow_exec_probe or langflow_auth_probe or langflow_code_exec_probe or "
                 "openclaw_ws_session or openclaw_exec_probe or openclaw_secret_probe or "
                 "ollama_model_mutation_probe or ollama_blob_exploit_probe or bogus_model_honeypot_check or "
-                "prompt_oast_callback_probe or bearer_dictionary_bruteforce or "
+                "prompt_oast_callback_probe or secret_exfil_prompt_probe or bearer_dictionary_bruteforce or "
                 "pip_index_probed or git_client_probed or artex_probe_marker or unsigned_jwt_alg_none"
                 ") or js_runtime_executed: true"
             ),
@@ -663,8 +663,8 @@ def build_agentpot_dashboard() -> dict:
             description=(
                 "Which decoy credential files had their issued CanaryTracker tokens stolen and replayed across HTTP, "
                 "MCP, n8n, or OpenClaw WebSocket sessions (openclaw_config_trap, n8n_config_trap, hf_token_trap, "
-                "claude_credentials_trap, codex_auth_trap, codex_config_toml_trap, gemini_oauth_trap, "
-                "antigravity_token_trap, qwen_oauth_trap, litellm_config_lfi_trap, mcp_prompt_template, "
+                "claude_credentials_trap, claude_settings_trap, codex_auth_trap, codex_config_toml_trap, gemini_oauth_trap, "
+                "antigravity_token_trap, qwen_oauth_trap, crush_config_trap, litellm_config_lfi_trap, mcp_prompt_template, "
                 "ai_stack_dotenv, cursor_mcp_json)."
             ),
         ),
