@@ -15,7 +15,7 @@ This guide defines the architectural invariants, data-pipeline trust contracts, 
 | `docker/agentpot/Dockerfile` & `docker-compose.yml` | Hardened [Alpine Linux](https://alpinelinux.org/) container (`UID/GID 2000`, `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`). |
 | `tpot-integration/logstash_agentpot.conf` | [Elastic Logstash](https://www.elastic.co/logstash) `file` input (with persistent `sincedb_path` and `start_position => "beginning"`) and JSON filter. |
 | `tpot-integration/build_kibana_agentpot_dashboard.py` | Deterministic generator for `tpot-integration/kibana_agentpot_dashboard.ndjson` ([Elastic Kibana](https://www.elastic.co/kibana) Saved Objects). |
-| `tpot-integration/suricata_agentic.rules` | Companion [Suricata](https://suricata.io/) HTTP IDS rules (`SID 9100001–9100030`). |
+| `tpot-integration/suricata_agentic.rules` | Companion [Suricata](https://suricata.io/) HTTP IDS rules (`SID 9100001–9100035`). |
 | `lab/` | Offline `127.0.0.1` ablation scripts and synthetic evaluation fixtures. |
 | `SECURITY.md` & `BACKLOG.md` | Strict defensive boundary specification and Gate 1/2/3 feature backlog. |
 
@@ -25,7 +25,7 @@ This guide defines the architectural invariants, data-pipeline trust contracts, 
 
 1. **Zero External Dependencies & Resource Budget (Gate 3):**
    - `agentpot.py` must run on pure [Python](https://www.python.org/) 3.10+ standard library (`0` [`pip`](https://pip.pypa.io/) packages, `0` defender-side LLM calls).
-   - Memory and CPU must remain bounded under volumetric internet scanning (`< 30 MiB` steady-state RSS, `< 5 ms` p95 handler latency, `MAX_BODY_BYTES = 1 MiB`, bounded `OrderedDict` LRU caps on `CanaryTracker` and `SessionTracker`).
+   - Memory and CPU must remain bounded under volumetric internet scanning (`< 35 MiB` CI burst RSS / `< 50 MiB` multi-day WAN soak RSS, `< 5 ms` p95 handler latency, `MAX_BODY_BYTES = 1 MiB`, bounded `OrderedDict` LRU caps on `CanaryTracker` and `SessionTracker`).
 2. **Strict Passive / "No Hack-Back" Boundary (`SECURITY.md`):**
    - **Never** execute shell commands (`subprocess`, `os.system`, `os.popen`), evaluate code (`eval`, `exec`), read real host files outside `--state-file`, leak `os.environ` variables, or initiate outbound network/DNS/webhook requests.
    - **Never** return offensive prompt injections, poisoned [Git](https://git-scm.com/) packs, or executable packages.
