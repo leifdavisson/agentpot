@@ -946,14 +946,24 @@ def _measure_isolated_rss(iter002_fixes: bool) -> dict[str, Any]:
                         body={"jsonrpc": "2.0", "id": i, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
                     )
             loaded = _read_proc_status_kb(proc.pid)
-            vmhwm_mib = round(loaded.get("VmHWM", 0) / 1024.0, 2)
+            if "VmHWM" not in loaded and "VmRSS" not in loaded:
+                return {
+                    "measured": False,
+                    "iter002_fixes": iter002_fixes,
+                    "reason": "RSS unavailable on non-Linux host (/proc/<pid>/status missing)",
+                    "idle_rss_mib": None,
+                    "loaded_rss_mib": None,
+                    "peak_vmhwm_mib": None,
+                    "under_30_mib_target": None,
+                }
+            vmhwm_mib = round(loaded["VmHWM"] / 1024.0, 2) if "VmHWM" in loaded else None
             return {
                 "measured": True,
                 "iter002_fixes": iter002_fixes,
-                "idle_rss_mib": round(idle.get("VmRSS", 0) / 1024.0, 2),
-                "loaded_rss_mib": round(loaded.get("VmRSS", 0) / 1024.0, 2),
+                "idle_rss_mib": round(idle["VmRSS"] / 1024.0, 2) if "VmRSS" in idle else None,
+                "loaded_rss_mib": round(loaded["VmRSS"] / 1024.0, 2) if "VmRSS" in loaded else None,
                 "peak_vmhwm_mib": vmhwm_mib,
-                "under_30_mib_target": vmhwm_mib < 30.0,
+                "under_30_mib_target": (vmhwm_mib < 30.0) if vmhwm_mib is not None else None,
             }
         finally:
             proc.terminate()
@@ -962,6 +972,8 @@ def _measure_isolated_rss(iter002_fixes: bool) -> dict[str, Any]:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=2)
+            if proc.stderr is not None:
+                proc.stderr.close()
 
 
 def _run_gate3_for_mode(iter002_fixes: bool) -> dict[str, Any]:

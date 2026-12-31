@@ -2,10 +2,36 @@
 # Target network is internal (no egress), exposed only on host loopback 127.0.0.1:18300.
 
 services:
+  agentpot-lab-init:
+    build: ../docker/agentpot
+    image: agentpot:lab
+    container_name: agentpot-lab-init
+    user: "0:0"
+    restart: "no"
+    read_only: true
+    pids_limit: 32
+    mem_limit: 64m
+    network_mode: "none"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+    security_opt:
+      - no-new-privileges:true
+    entrypoint: ["chown", "2000:2000", "/var/log/agentpot"]
+    volumes:
+      - ./results:/var/log/agentpot
+
   agentpot-lab:
     build: ../docker/agentpot
+    image: agentpot:lab
     container_name: agentpot-lab
+    depends_on:
+      agentpot-lab-init:
+        condition: service_completed_successfully
     read_only: true
+    pids_limit: 128
+    mem_limit: 128m
     cap_drop:
       - ALL
     security_opt:

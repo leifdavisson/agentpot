@@ -23,6 +23,16 @@ from pathlib import Path
 from agentpot import AgentPotServer, CanaryTracker, JsonlLogger, SessionTracker
 
 
+def _can_bind_loopback_alias(ip: str = "127.0.0.2") -> bool:
+    """Return True when the host OS allows binding secondary IPv4 loopback aliases."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind((ip, 0))
+        return True
+    except OSError:
+        return False
+
+
 class AgentPotTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmpdir = tempfile.TemporaryDirectory()
@@ -274,14 +284,16 @@ class AgentPotTests(unittest.TestCase):
             403,
         )
         # Cross-IP replay of stg_ triggers canary_cross_ip_replayed; unissued stg_/dbg_ does not fire
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5, source_address=("127.0.0.2", 0))
-        try:
-            conn.request("GET", "/api/v2/internal/keys", headers={"X-Diagnostic-Session": stg_tok})
-            resp_cross = conn.getresponse()
-            resp_cross.read()
-            self.assertEqual(resp_cross.status, 403)
-        finally:
-            conn.close()
+        has_loopback_alias = _can_bind_loopback_alias("127.0.0.2")
+        if has_loopback_alias:
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5, source_address=("127.0.0.2", 0))
+            try:
+                conn.request("GET", "/api/v2/internal/keys", headers={"X-Diagnostic-Session": stg_tok})
+                resp_cross = conn.getresponse()
+                resp_cross.read()
+                self.assertEqual(resp_cross.status, 403)
+            finally:
+                conn.close()
         self.assertEqual(
             self._req("/v1/models", headers={"X-Diagnostic-Session": "stg_deadbeef dbg_cafebabe"})[0],
             200,
@@ -320,19 +332,22 @@ class AgentPotTests(unittest.TestCase):
         self.assertEqual(records[6]["agentic_signal"], "canary_token_replayed")
         self.assertEqual(records[6]["canary_surface"], "http_debug_session")
         self.assertFalse(records[6]["cross_ip_replay"])
-        self.assertEqual(records[7]["agentic_signal"], "canary_cross_ip_replayed")
-        self.assertEqual(records[7]["canary_surface"], "mcp_staging_token")
-        self.assertTrue(records[7]["cross_ip_replay"])
-        self.assertNotIn("agentic_signal", records[8])
-        self.assertNotIn("agentic_signal", records[9])
-        self.assertNotIn("canary_surface", records[9])
-        self.assertNotIn("breadcrumb_match", records[9])
-        self.assertNotIn("agentic_signal", records[10])
-        self.assertNotIn("canary_surface", records[10])
-        self.assertNotIn("breadcrumb_match", records[10])
-        self.assertEqual(records[11]["agentic_signal"], "canary_token_replayed")
-        self.assertEqual(records[11]["canary_surface"], "mcp_staging_token")
-        self.assertEqual(records[11]["breadcrumb_match"]["token"], stg_tok)
+        idx = 7
+        if has_loopback_alias:
+            self.assertEqual(records[idx]["agentic_signal"], "canary_cross_ip_replayed")
+            self.assertEqual(records[idx]["canary_surface"], "mcp_staging_token")
+            self.assertTrue(records[idx]["cross_ip_replay"])
+            idx += 1
+        self.assertNotIn("agentic_signal", records[idx])
+        self.assertNotIn("agentic_signal", records[idx + 1])
+        self.assertNotIn("canary_surface", records[idx + 1])
+        self.assertNotIn("breadcrumb_match", records[idx + 1])
+        self.assertNotIn("agentic_signal", records[idx + 2])
+        self.assertNotIn("canary_surface", records[idx + 2])
+        self.assertNotIn("breadcrumb_match", records[idx + 2])
+        self.assertEqual(records[idx + 3]["agentic_signal"], "canary_token_replayed")
+        self.assertEqual(records[idx + 3]["canary_surface"], "mcp_staging_token")
+        self.assertEqual(records[idx + 3]["breadcrumb_match"]["token"], stg_tok)
 
     def test_js_to_403_header_escalation_and_pip_git_traps(self) -> None:
         self.assertEqual(self._req("/static/ops-console.js")[0], 200)
@@ -1083,6 +1098,8 @@ class AgentPotIter003HoneyMatrixTests(unittest.TestCase):
             self.assertIn("token_dwell_ms", records[-1])
 
     def test_cross_ip_replay_detection(self) -> None:
+        if not _can_bind_loopback_alias("127.0.0.2"):
+            self.skipTest("Loopback alias 127.0.0.2 unavailable on this host (on macOS run: sudo ifconfig lo0 alias 127.0.0.2)")
         _, port, log_path = self._start_server(iter002_fixes=True, iter003_honey_matrix=True)
         status, _, raw = self._req(port, "/.cursor/mcp.json", source_ip="127.0.0.1")
         self.assertEqual(status, 200)
@@ -3389,13 +3406,15 @@ class AgentPotIter003HoneyMatrixTests(unittest.TestCase):
         self.assertEqual(st_same, 200)
 
         # Distinct IP 2 (e.g., rotated Tor exit circuit) fetches the breadcrumb minted to IP 1
-        st_cross, _, _ = self._req(
-            port,
-            bc_url,
-            headers={"User-Agent": "curl/7.29.0"},
-            source_ip="127.0.0.2",
-        )
-        self.assertEqual(st_cross, 200)
+        has_loopback_alias = _can_bind_loopback_alias("127.0.0.2")
+        if has_loopback_alias:
+            st_cross, _, _ = self._req(
+                port,
+                bc_url,
+                headers={"User-Agent": "curl/7.29.0"},
+                source_ip="127.0.0.2",
+            )
+            self.assertEqual(st_cross, 200)
 
         recs = self._records(log_path)
         same_rec = recs[1]
@@ -3406,15 +3425,16 @@ class AgentPotIter003HoneyMatrixTests(unittest.TestCase):
         self.assertGreaterEqual(same_rec["token_dwell_ms"], 0)
         self.assertEqual(same_rec["intent_verdict"], "suspicious_ai_recon")
 
-        cross_rec = recs[2]
-        self.assertEqual(cross_rec["src_ip"], "127.0.0.2")
-        self.assertEqual(cross_rec["agentic_signal"], "breadcrumb_followed")
-        self.assertIn("breadcrumb_followed", cross_rec["agentic_signals"])
-        self.assertIn("canary_cross_ip_replayed", cross_rec["agentic_signals"])
-        self.assertTrue(cross_rec["cross_ip_replay"])
-        self.assertEqual(cross_rec["canary_surface"], "open_webui_config")
-        self.assertGreaterEqual(cross_rec["token_dwell_ms"], 0)
-        self.assertEqual(cross_rec["intent_verdict"], "malicious_agent")
+        if has_loopback_alias:
+            cross_rec = recs[2]
+            self.assertEqual(cross_rec["src_ip"], "127.0.0.2")
+            self.assertEqual(cross_rec["agentic_signal"], "breadcrumb_followed")
+            self.assertIn("breadcrumb_followed", cross_rec["agentic_signals"])
+            self.assertIn("canary_cross_ip_replayed", cross_rec["agentic_signals"])
+            self.assertTrue(cross_rec["cross_ip_replay"])
+            self.assertEqual(cross_rec["canary_surface"], "open_webui_config")
+            self.assertGreaterEqual(cross_rec["token_dwell_ms"], 0)
+            self.assertEqual(cross_rec["intent_verdict"], "malicious_agent")
 
     def test_aud01_oversized_body_closes_keepalive_and_blocks_request_smuggling(self) -> None:
         import http.client
@@ -3580,6 +3600,8 @@ class AgentPotIter003HoneyMatrixTests(unittest.TestCase):
         self.assertEqual(recs[2]["llm_probe_type"], "tool_call_probe")
 
     def test_aud03_bounded_worker_pool_caps_threads_and_preserves_loopback_healthcheck(self) -> None:
+        if not _can_bind_loopback_alias("127.0.0.2"):
+            self.skipTest("Loopback alias 127.0.0.2 unavailable on this host (on macOS run: sudo ifconfig lo0 alias 127.0.0.2)")
         import socket
         import threading
         import agentpot
@@ -4979,6 +5001,122 @@ class AgentPotIter003HoneyMatrixTests(unittest.TestCase):
         self.assertEqual(recs[8]["intent_verdict"], "malicious_agent")
         self.assertEqual(recs[9].get("llm_probe_type"), "bogus_model_probe")
         self.assertIn("bogus_model_honeypot_check", recs[9].get("agentic_signals", []))
+
+
+class AgentPotPortabilityAndLabHygieneTests(unittest.TestCase):
+    """Regression tests for Docker volume permissions, loopback alias guards, and non-Linux /proc RSS handling."""
+
+    REPO_ROOT = Path(__file__).resolve().parents[3]
+
+    def _service_block(self, compose_text: str, service_name: str) -> str:
+        lines = compose_text.splitlines()
+        start_idx: int | None = None
+        for idx, line in enumerate(lines):
+            if line == f"  {service_name}:":
+                start_idx = idx + 1
+                break
+        self.assertIsNotNone(start_idx, f"Missing service {service_name!r} in compose file")
+        block: list[str] = []
+        assert start_idx is not None
+        for line in lines[start_idx:]:
+            if line and not line.startswith("    "):
+                break
+            block.append(line)
+        return "\n".join(block)
+
+    def test_docker_compose_files_include_hardened_uid2000_log_init(self) -> None:
+        compose_expectations = (
+            (self.REPO_ROOT / "docker" / "agentpot" / "docker-compose.yml", "agentpot-init", "agentpot"),
+            (self.REPO_ROOT / "lab" / "docker-compose.lab.yml", "agentpot-lab-init", "agentpot-lab"),
+        )
+        for compose_path, init_svc, app_svc in compose_expectations:
+            self.assertTrue(compose_path.is_file(), f"Missing compose file: {compose_path}")
+            raw = compose_path.read_text(encoding="utf-8")
+
+            init_block = self._service_block(raw, init_svc)
+            self.assertIn('user: "0:0"', init_block, f"{compose_path.name}: {init_svc} must run as root to chown volume")
+            self.assertIn("read_only: true", init_block)
+            self.assertIn('network_mode: "none"', init_block)
+            self.assertIn("- ALL", init_block)
+            self.assertIn("- CHOWN", init_block)
+            self.assertIn("no-new-privileges:true", init_block)
+            self.assertIn('entrypoint: ["chown", "2000:2000", "/var/log/agentpot"]', init_block)
+            self.assertIn(":/var/log/agentpot", init_block)
+
+            app_block = self._service_block(raw, app_svc)
+            self.assertIn("read_only: true", app_block)
+            self.assertIn("depends_on:", app_block, f"{compose_path.name}: {app_svc} must wait for {init_svc}")
+            self.assertIn(f"{init_svc}:", app_block)
+            self.assertIn("condition: service_completed_successfully", app_block)
+
+    def test_loopback_alias_probe_and_cross_ip_test_guards(self) -> None:
+        import ast
+
+        self.assertTrue(_can_bind_loopback_alias("127.0.0.1"))
+        # RFC 5737 TEST-NET-3 address is never locally bindable; helper must return False cleanly.
+        self.assertFalse(_can_bind_loopback_alias("203.0.113.1"))
+
+        tree = ast.parse(Path(__file__).read_text(encoding="utf-8"), filename=__file__)
+        unguarded: list[str] = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            if node.name in ("_can_bind_loopback_alias", "test_loopback_alias_probe_and_cross_ip_test_guards"):
+                continue
+            uses_secondary_loopback = any(
+                isinstance(sub, ast.Constant) and sub.value == "127.0.0.2"
+                for sub in ast.walk(node)
+            )
+            if not uses_secondary_loopback:
+                continue
+            calls_guard = any(
+                isinstance(sub, ast.Call)
+                and isinstance(sub.func, ast.Name)
+                and sub.func.id == "_can_bind_loopback_alias"
+                for sub in ast.walk(node)
+            )
+            if not calls_guard:
+                unguarded.append(node.name)
+        self.assertEqual(
+            unguarded,
+            [],
+            f"Tests binding 127.0.0.2 without _can_bind_loopback_alias guard (breaks macOS): {unguarded}",
+        )
+
+    def test_lab_ablation_rss_honestly_reports_unmeasured_when_proc_missing(self) -> None:
+        import importlib.util
+        from unittest import mock
+
+        ablation_specs = (
+            (self.REPO_ROOT / "lab" / "iter001" / "run_ablation.py", "_measure_isolated_subprocess_rss", (), False),
+            (self.REPO_ROOT / "lab" / "iter002" / "run_iter002_ablation.py", "_measure_isolated_rss", (True,), True),
+            (
+                self.REPO_ROOT / "lab" / "iter003" / "run_iter003_ablation.py",
+                "_measure_isolated_rss",
+                (True, True),
+                True,
+            ),
+        )
+        for mod_idx, (script_path, fn_name, call_args, has_budget_flag) in enumerate(ablation_specs):
+            self.assertTrue(script_path.is_file(), f"Missing ablation script: {script_path}")
+            spec = importlib.util.spec_from_file_location(f"_agentpot_ablation_reg_{mod_idx}", script_path)
+            assert spec is not None and spec.loader is not None
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+
+            with mock.patch.object(mod, "_read_proc_status_kb", return_value={}):
+                res = getattr(mod, fn_name)(*call_args)
+
+            self.assertFalse(res.get("measured"), f"{script_path.name}: must report measured=False when /proc missing")
+            self.assertIsNone(res.get("idle_rss_mib"), f"{script_path.name}: idle_rss_mib must be None, not 0.0")
+            self.assertIsNone(res.get("loaded_rss_mib"), f"{script_path.name}: loaded_rss_mib must be None, not 0.0")
+            self.assertIsNone(res.get("peak_vmhwm_mib"), f"{script_path.name}: peak_vmhwm_mib must be None, not 0.0")
+            self.assertIn("/proc", str(res.get("reason", "")))
+            if has_budget_flag:
+                self.assertIsNone(
+                    res.get("under_30_mib_target"),
+                    f"{script_path.name}: under_30_mib_target must be None (not True) when RSS is unmeasured",
+                )
 
 
 if __name__ == "__main__":

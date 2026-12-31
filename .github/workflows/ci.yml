@@ -72,7 +72,17 @@ jobs:
               assert ep["path"].startswith("/"), f"Invalid Honeyaml path: {ep}"
               if ep["path"] != "/sse":
                   json.loads(ep["response"])
-          print(f"Logstash & Honeyaml ({len(endpoints)} endpoints) validated.")
+
+          for comp_file, init_name, app_name in (
+              ("docker/agentpot/docker-compose.yml", "agentpot-init", "agentpot"),
+              ("lab/docker-compose.lab.yml", "agentpot-lab-init", "agentpot-lab"),
+          ):
+              comp = yaml.safe_load(Path(comp_file).read_text(encoding="utf-8"))
+              svcs = comp["services"]
+              assert init_name in svcs and app_name in svcs, f"Missing init/app services in {comp_file}"
+              assert svcs[init_name]["entrypoint"] == ["chown", "2000:2000", "/var/log/agentpot"], comp_file
+              assert svcs[app_name]["depends_on"][init_name]["condition"] == "service_completed_successfully", comp_file
+          print(f"Docker Compose, Logstash & Honeyaml ({len(endpoints)} endpoints) validated.")
           PYEOF
 
       - name: Validate Suricata IDS rules (Suricata 8.0.8 -T)

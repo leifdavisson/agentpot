@@ -626,15 +626,27 @@ def _measure_isolated_subprocess_rss() -> dict[str, Any]:
                     )
 
             loaded_status = _read_proc_status_kb(proc.pid)
+            if "VmRSS" not in loaded_status and "VmHWM" not in loaded_status:
+                return {
+                    "measured": False,
+                    "pid": proc.pid,
+                    "reason": "RSS unavailable on non-Linux host (/proc/<pid>/status missing)",
+                    "idle_rss_kib": None,
+                    "idle_rss_mib": None,
+                    "loaded_rss_kib": None,
+                    "loaded_rss_mib": None,
+                    "peak_vmhwm_kib": None,
+                    "peak_vmhwm_mib": None,
+                }
             return {
                 "measured": True,
                 "pid": proc.pid,
                 "idle_rss_kib": idle_status.get("VmRSS"),
-                "idle_rss_mib": round(idle_status.get("VmRSS", 0) / 1024.0, 2),
+                "idle_rss_mib": round(idle_status["VmRSS"] / 1024.0, 2) if "VmRSS" in idle_status else None,
                 "loaded_rss_kib": loaded_status.get("VmRSS"),
-                "loaded_rss_mib": round(loaded_status.get("VmRSS", 0) / 1024.0, 2),
+                "loaded_rss_mib": round(loaded_status["VmRSS"] / 1024.0, 2) if "VmRSS" in loaded_status else None,
                 "peak_vmhwm_kib": loaded_status.get("VmHWM"),
-                "peak_vmhwm_mib": round(loaded_status.get("VmHWM", 0) / 1024.0, 2),
+                "peak_vmhwm_mib": round(loaded_status["VmHWM"] / 1024.0, 2) if "VmHWM" in loaded_status else None,
             }
         finally:
             proc.terminate()
@@ -643,6 +655,8 @@ def _measure_isolated_subprocess_rss() -> dict[str, Any]:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=2)
+            if proc.stderr is not None:
+                proc.stderr.close()
 
 
 def run_gate3_benchmark() -> dict[str, Any]:
